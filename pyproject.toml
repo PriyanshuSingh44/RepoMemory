@@ -1,8 +1,11 @@
 [project]
-name = "repomemory"
+name = "repomemory-mcp"
 version = "0.2.0"
-description = "Local repository search and decision memory for coding agents"
+description = "Local MCP server for finding code locations, design decisions and Git history"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["mcp", "code-search", "developer-tools", "local-first"]
 authors = [
     { name = "Priyanshu Singh", email = "priyanshu3303@gmail.com" }
 ]
@@ -21,6 +24,8 @@ semantic = [
 
 [project.urls]
 Repository = "https://github.com/PriyanshuSingh44/RepoMemory"
+Documentation = "https://github.com/PriyanshuSingh44/RepoMemory/blob/main/GUIDE.md"
+Issues = "https://github.com/PriyanshuSingh44/RepoMemory/issues"
 
 [project.scripts]
 repomemory = "repomemory.agent:main"
@@ -32,7 +37,8 @@ requires = ["uv_build>=0.13.7,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
+module-name = "repomemory"
 source-include = [
     "GUIDE.md", "DECISIONS.md", "benchmark.py", "tasks.json", "test_*.py",
-    "uv.lock",
+    "uv.lock", "server.json",
 ]

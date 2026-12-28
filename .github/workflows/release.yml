@@ -1,0 +1,140 @@
+name: Release RepoMemory
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Check tag and manifest
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_TYPE" = tag
+          python -m pip install uv==0.13.7 jsonschema
+          uv lock --check
+          curl -fsSL https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json -o "$RUNNER_TEMP/schema.json"
+          python - <<'PY'
+          import json, os, tomllib
+          from pathlib import Path
+          import jsonschema
+          project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+          server = json.loads(Path("server.json").read_text())
+          jsonschema.validate(server, json.loads((Path(os.environ["RUNNER_TEMP"]) / "schema.json").read_text()))
+          package, = server["packages"]
+          assert os.environ["GITHUB_REF_NAME"] == "v" + project["version"]
+          assert server["version"] == package["version"] == project["version"]
+          assert package["identifier"] == project["name"] == "repomemory-mcp"
+          assert f"<!-- mcp-name: {server['name']} -->" in Path("README.md").read_text(encoding="utf-8")
+          PY
+      - name: Test packaged distribution
+        run: |
+          uv build
+          python -m pip install dist/*.whl
+          python -m unittest -v
+          repomemory-mcp --repo . --print-config codex
+      - name: Assemble release bundle
+        run: |
+          zip -q "dist/RepoMemory-$GITHUB_REF_NAME.zip" README.md GUIDE.md DECISIONS.md LICENSE server.json pyproject.toml uv.lock benchmark.py tasks.json test_*.py src/repomemory/*.py
+          zip -qj "dist/RepoMemory-$GITHUB_REF_NAME.zip" dist/*.whl
+          cp server.json dist/
+          cd dist
+          sha256sum *.whl *.tar.gz *.zip server.json > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  github:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Publish the tested assets or verify the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Using the existing release without replacing files."
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "RepoMemory $GITHUB_REF_NAME" --generate-notes \
+              --notes "Local MCP search for code, design decisions and Git history. Download the RepoMemory ZIP for the wheel, source and setup guide. Install the wheel in a Python 3.11+ virtual environment, then run **repomemory-mcp --repo . --print-config codex**. Keyword search works without model downloads. Semantic search is optional." \
+              dist/*.whl dist/*.tar.gz dist/*.zip dist/server.json dist/SHA256SUMS
+          else
+            echo "Select an existing GitHub release tag." >&2
+            exit 1
+          fi
+
+  pypi:
+    needs: github
+    if: github.event_name == 'workflow_dispatch' || vars.PYPI_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Get the exact distributions from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern '*.whl' --pattern '*.tar.gz' --pattern SHA256SUMS
+          cd dist
+          grep -E '  repomemory_mcp-.*\.(whl|tar\.gz)$' SHA256SUMS | sha256sum -c -
+          mv SHA256SUMS "$RUNNER_TEMP/"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  registry:
+    needs: pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Wait for package and verify registry ownership
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern server.json
+          version="${GITHUB_REF_NAME#v}"
+          test "$(jq -r .version server.json)" = "$version"
+          for i in {1..12}; do
+            if curl -fsS "https://pypi.org/pypi/repomemory-mcp/$version/json" -o package.json; then
+              break
+            fi
+            sleep 10
+          done
+          jq -er '.info.description' package.json | grep -F "mcp-name: $(jq -r .name server.json)"
+      - name: Install pinned MCP publisher and publish via GitHub OIDC
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.46/mcp-publisher_linux_amd64.tar.gz -o publisher.tar.gz
+          echo '545bee2f878d50c13eab426768d32d19c758e16be71a66a16ff26f5cc04c7508  publisher.tar.gz' | sha256sum -c -
+          tar xzf publisher.tar.gz mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

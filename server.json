@@ -1,0 +1,29 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.PriyanshuSingh44/repomemory",
+  "title": "RepoMemory",
+  "description": "Find local code locations, project decisions and Git history with compact results for coding agents.",
+  "repository": {
+    "url": "https://github.com/PriyanshuSingh44/RepoMemory",
+    "source": "github"
+  },
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "repomemory-mcp",
+      "version": "0.2.0",
+      "runtimeHint": "uvx",
+      "transport": {"type": "stdio"},
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--repo",
+          "description": "Absolute path to the trusted project directory to index",
+          "format": "filepath",
+          "isRequired": true
+        }
+      ]
+    }
+  ]
+}

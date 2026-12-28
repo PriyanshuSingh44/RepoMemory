@@ -3027,7 +3027,7 @@ wheels = [
 ]
 
 [[package]]
-name = "repomemory"
+name = "repomemory-mcp"
 version = "0.2.0"
 source = { editable = "." }
 dependencies = [

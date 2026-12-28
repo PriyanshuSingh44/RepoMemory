@@ -15,6 +15,8 @@ Start with [the quick setup](README.md#install-from-a-checkout) if you have the 
 
 There are two folders to keep straight. **RepoMemory's installation** contains the server and its dependencies. **The target project** is the codebase you choose with `--repo`. Install once and generate a separate configuration for each project. A project can be an ordinary folder without Git.
 
+Get the wheel or the **RepoMemory-0.2.0.zip** bundle from [GitHub Releases](https://github.com/PriyanshuSingh44/RepoMemory/releases). The distribution name is **repomemory-mcp**. The Python module is still `repomemory`. A different PyPI project owns the shorter distribution name. Use a separate virtual environment to avoid conflicting files and commands.
+
 A wheel is an installable Python package. If you receive the release ZIP, extract it and open a terminal there. Use Python 3.11 or newer. The first installation needs access to dependency packages. You do not need an account, a GPU or a local LLM for keyword search.
 
 ### Windows PowerShell
@@ -22,7 +24,7 @@ A wheel is an installable Python package. If you receive the release ZIP, extrac
 ```powershell
 py -3.11 -m venv "$HOME/repomemory-env"
 $bin = "$HOME/repomemory-env/Scripts"
-& "$bin/python.exe" -m pip install ./repomemory-0.2.0-py3-none-any.whl
+& "$bin/python.exe" -m pip install ./repomemory_mcp-0.2.0-py3-none-any.whl
 & "$bin/repomemory-mcp.exe" --repo "C:/work/my app" --print-config codex
 ```
 
@@ -33,7 +35,7 @@ Use `python` in place of `py -3.11` when that is your Python 3.11+ command. Quot
 ```sh
 python3 -m venv "$HOME/repomemory-env"
 bin="$HOME/repomemory-env/bin"
-"$bin/python" -m pip install ./repomemory-0.2.0-py3-none-any.whl
+"$bin/python" -m pip install ./repomemory_mcp-0.2.0-py3-none-any.whl
 "$bin/repomemory-mcp" --repo "$HOME/work/my app" --print-config codex
 ```
 
@@ -237,7 +239,7 @@ repomemory-index --repo . --backend semantic
 repomemory-mcp --repo . --backend semantic --print-config codex
 ```
 
-For the shared wheel, the pip argument becomes `"./repomemory-0.2.0-py3-none-any.whl[semantic]"`. With uv use `uv sync --locked --extra semantic` and include `--extra semantic` with each `uv run` command using that extra. The generated client command uses Python directly.
+For the shared wheel, the pip argument becomes `"./repomemory_mcp-0.2.0-py3-none-any.whl[semantic]"`. With uv use `uv sync --locked --extra semantic` and include `--extra semantic` with each `uv run` command using that extra. The generated client command uses Python directly.
 
 Chroma and Sentence Transformers bring native dependencies, including PyTorch. Available wheels depend on the OS and Python version. Model loading first checks for cached MiniLM files and can download missing weights. Build the index once from a terminal before the first agent request. Windows initializes the numerical libraries before the stdio reader. The generated Codex configuration allows extra startup time for this mode.
 
@@ -308,8 +310,16 @@ The benchmark writes `results.csv` by default. The example above writes `local-r
 
 ### Building and sharing a release
 
-1. Run the tests from a clean installation. Check `uv lock --check`. The CI workflow covers the default install on Windows, macOS and Linux.
-2. Run `uv build` in the project root. This writes a wheel and source archive in `dist/`. Install the wheel in an empty environment and exercise the generated configuration from outside the source checkout.
-3. Give users the wheel, README, this handbook and the decision record together. Never distribute your virtual environment, project cache or personal client configuration. A wheel still needs its declared dependencies.
-4. For a public release, decide the license, check ownership of the intended package name and verify that all source and test files are included in the published revision. A local build does not update GitHub, PyPI or an MCP registry. Only advertise a registry install command after verifying that release.
-5. To remove RepoMemory, remove its client entry and restart the client. Uninstall `repomemory` from its environment. Clean up only its dedicated cache if desired. Keep project notes unless the team decides to remove them.
+The workflow in `.github/workflows/release.yml` builds distributions, installs the wheel, runs the tests and verifies the MCP manifest before publishing a GitHub release. The ZIP includes the wheel, documentation, license, manifest and source. Only the wheel and source archive go to PyPI.
+
+For a local check run `uv lock --check`, `uv build` and `python -m unittest -v` from an installed checkout. For the next version update `pyproject.toml`, both versions in `server.json`, the wheel examples and `uv.lock`. Push the tested commit and a matching tag such as `v0.2.1`. A tag that disagrees with the package version stops the build.
+
+#### Enable PyPI and MCP Registry publication
+
+1. On [PyPI's publishing page](https://pypi.org/manage/account/publishing/), create a pending GitHub trusted publisher for the first release. Use project `repomemory-mcp`, owner `PriyanshuSingh44`, repository `RepoMemory`, workflow `release.yml` and environment `pypi`. If you already own the PyPI project, configure the publisher in its project settings.
+2. For an existing GitHub release, open [Release RepoMemory](https://github.com/PriyanshuSingh44/RepoMemory/actions/workflows/release.yml), choose **Run workflow** and select the release **tag**. This publishes the existing GitHub assets. A run on a branch is rejected.
+3. For automatic publication on future version tags, set the GitHub Actions repository variable `PYPI_ENABLED` to `true`. Leave it unset for GitHub-only releases with manual registry publication. Keep access to version tags and the `pypi` environment limited to trusted maintainers.
+4. The PyPI job uses GitHub's short-lived identity token. After verifying the published version and README ownership marker, the MCP job signs in with GitHub OIDC and submits `server.json`. No long-lived publishing token is committed. See [PyPI trusted publishing](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) and [MCP publishing](https://modelcontextprotocol.io/registry/github-actions).
+5. Confirm the wheel and source hashes against the GitHub release and check the registry entry before advertising the release. If the registry alone fails, rerun the failed job. Never reuse a version for different code.
+
+To uninstall, remove the client entry, restart the client and run `python -m pip uninstall repomemory-mcp` in its environment. Keep the Markdown notes and remove only the dedicated cache if desired.

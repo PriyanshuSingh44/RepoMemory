@@ -1,5 +1,11 @@
 # RepoMemory
 
+<!-- mcp-name: io.github.PriyanshuSingh44/repomemory -->
+
+[![Tests](https://github.com/PriyanshuSingh44/RepoMemory/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/PriyanshuSingh44/RepoMemory/actions/workflows/tests.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/downloads/)
+[![MIT license](https://img.shields.io/badge/license-MIT-green)](https://github.com/PriyanshuSingh44/RepoMemory/blob/main/LICENSE)
+
 RepoMemory helps a coding agent answer two questions about a local project.
 
 - **Where is this implemented?** Get a file, a line range and a symbol.
@@ -20,7 +26,20 @@ billing.py:1-2 calculate_tax
 
 The agent can open just those lines with its editor tools. RepoMemory runs locally over MCP stdio. The default search works offline after installation with no model, API key, GPU, Ollama or database service.
 
-**[Read the complete guide](GUIDE.md)** for a walkthrough of MCP, client setup, indexing, search, privacy, testing, upgrades and distribution. [Design decisions](DECISIONS.md) records why each major choice was made.
+**[Read the complete guide](https://github.com/PriyanshuSingh44/RepoMemory/blob/main/GUIDE.md)** for a walkthrough of MCP, client setup, indexing, search, privacy, testing, upgrades and distribution. [Design decisions](https://github.com/PriyanshuSingh44/RepoMemory/blob/main/DECISIONS.md) records why each major choice was made.
+
+## Install a release
+
+Use a dedicated Python 3.11+ virtual environment. The distribution is **repomemory-mcp**. The plain `repomemory` name on PyPI belongs to another project. Keep them in separate environments because they share an import name and a command.
+
+Download the wheel from [GitHub Releases](https://github.com/PriyanshuSingh44/RepoMemory/releases) and run these commands in the download folder. Replace the project path with your own.
+
+```sh
+python -m pip install ./repomemory_mcp-0.2.0-py3-none-any.whl
+repomemory-mcp --repo "/absolute/path/to/project" --print-config codex
+```
+
+Once [the PyPI listing](https://pypi.org/project/repomemory-mcp/) shows this repository and version, you can also install with `python -m pip install repomemory-mcp==0.2.0` or launch directly with `uvx repomemory-mcp@0.2.0 --repo "/absolute/path/to/project"`. Use a persistent install to generate editor configuration.
 
 ## Install from a checkout
 
@@ -49,7 +68,7 @@ uv sync --locked
 uv run --locked repomemory-mcp --repo . --print-config codex
 ```
 
-If you received a release wheel, install that file in place of the dot after `pip install`. See [installing a shared copy](GUIDE.md#installing-a-shared-copy). No public package registry is required for RepoMemory itself.
+For the wheel installation walkthrough see [installing a shared copy](https://github.com/PriyanshuSingh44/RepoMemory/blob/main/GUIDE.md#installing-a-shared-copy).
 
 ## Connect your agent
 
@@ -63,7 +82,7 @@ If you received a release wheel, install that file in place of the dot after `pi
 | Codex | `--print-config codex` | Trusted project's `.codex/config.toml` or user `~/.codex/config.toml` |
 | Cursor | `--print-config cursor` | Project `.cursor/mcp.json` |
 | Claude Desktop | `--print-config claude` | `claude_desktop_config.json` through Settings → Developer |
-| Claude Code | `--print-config claude` | Project `.mcp.json` or [use the CLI](GUIDE.md#claude-code) |
+| Claude Code | `--print-config claude` | Project `.mcp.json` or [use the CLI](https://github.com/PriyanshuSingh44/RepoMemory/blob/main/GUIDE.md#claude-code) |
 | VS Code | `--print-config vscode` | Workspace `.vscode/mcp.json` for clients using the `servers` format, or use **MCP: Add Server** |
 
 Keep the installation directory in place. The client starts the server itself. Running `repomemory-mcp --repo .` by hand waits for protocol messages.
@@ -95,4 +114,4 @@ For optional MiniLM and Chroma semantic retrieval, install `python -m pip instal
 
 ## Before indexing a private project
 
-The cache contains source text and history. Add `.repomemory_db/` to the target project's `.gitignore` or use a dedicated private `--db` directory outside the project. Exclude sensitive files in `.repomemoryignore`. The ignore rules do not remove text from commit messages. Tool results may be forwarded to a model by the connected client. [Review data handling and limitations](GUIDE.md#data-and-permissions).
+The cache contains source text and history. Add `.repomemory_db/` to the target project's `.gitignore` or use a dedicated private `--db` directory outside the project. Exclude sensitive files in `.repomemoryignore`. The ignore rules do not remove text from commit messages. Tool results may be forwarded to a model by the connected client. [Review data handling and limitations](https://github.com/PriyanshuSingh44/RepoMemory/blob/main/GUIDE.md#data-and-permissions).
