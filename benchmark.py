@@ -8,38 +8,22 @@ Outputs results to results.csv and prints a formatted markdown summary.
 import os
 import csv
 import json
-import time
+import math
 import argparse
 from typing import Dict, Any, List
 
-from indexer import RepoIndexer
-from agent import CodingAgent
+from repomemory.agent import CodingAgent
+from repomemory.indexer import add_index_arguments
 
 
-def evaluate_correctness(answer: str, task: Dict[str, Any], tool_calls: List[Dict[str, Any]] = None) -> bool:
-    """
-    Evaluate if the answer or retrieved context contains the expected keywords or ground truth symbol.
-    """
-    text_to_check = answer.lower()
-    
-    # Also check retrieved context from tool calls if present
-    if tool_calls:
-        for call in tool_calls:
-            text_to_check += " " + json.dumps(call).lower()
-
-    # Check ground truth symbol
-    gt_symbol = task.get("ground_truth_symbol", "").lower()
-    if gt_symbol and gt_symbol in text_to_check:
+def evaluate_correctness(answer: str, task: Dict[str, Any]) -> bool:
+    """A rough evidence check. Never score tool arguments that echo the question."""
+    text = answer.casefold()
+    symbol = task.get("ground_truth_symbol", "").casefold()
+    if symbol and symbol in text:
         return True
-
-    # Check keywords (at least 2 matching or 50% of keywords)
-    keywords = [k.lower() for k in task.get("keywords", [])]
-    if keywords:
-        matches = sum(1 for kw in keywords if kw in text_to_check)
-        if matches >= max(1, len(keywords) // 2):
-            return True
-
-    return False
+    keywords = [word.casefold() for word in task.get("keywords", [])]
+    return bool(keywords) and sum(word in text for word in keywords) >= math.ceil(len(keywords) / 2)
 
 
 def run_benchmark(
@@ -47,14 +31,16 @@ def run_benchmark(
     tasks_file: str = "tasks.json",
     output_csv: str = "results.csv",
     reindex: bool = False,
-    model: str = "qwen2.5-coder:7b-instruct"
+    model: str = "qwen2.5-coder:7b-instruct",
+    *, backend="keyword", db_path=None, offline=False
 ) -> Dict[str, Any]:
     """Execute benchmark over all tasks for both modes."""
     repo_path = os.path.abspath(repo_path)
     print(f"Starting RepoMemory Benchmark on: {repo_path}")
 
     # 1. Ensure indexing is up to date
-    indexer = RepoIndexer(repo_path=repo_path)
+    agent = CodingAgent(repo_path, db_path=db_path, model=model, backend=backend, offline=offline)
+    indexer = agent.tools
     print("Verifying repository index...")
     idx_summary = indexer.index_repo(force=reindex)
     print(f"Index ready: {idx_summary['chunks_added']} new chunks added, {idx_summary['files_scanned']} files scanned.")
@@ -67,7 +53,8 @@ def run_benchmark(
 
     print(f"Loaded {len(tasks)} benchmark tasks.")
 
-    agent = CodingAgent(repo_path=repo_path, model=model)
+    if not tasks:
+        raise ValueError("Provide at least one benchmark task.")
     results = []
 
     for idx, task in enumerate(tasks, start=1):
@@ -77,7 +64,7 @@ def run_benchmark(
 
         # Run RepoMemory Mode
         res_mem = agent.run_query(question, mode="repomemory")
-        mem_correct = evaluate_correctness(res_mem["answer"], task, res_mem.get("tool_calls"))
+        mem_correct = evaluate_correctness(res_mem["answer"], task)
 
         # Run Baseline Mode
         res_base = agent.run_query(question, mode="baseline")
@@ -154,7 +141,7 @@ def run_benchmark(
         "csv_path": output_csv
     }
 
-    # Print Summary Markdown Table
+    print("Local token counts are estimates. Keyword matches do not verify correctness.")
     print("\n" + "="*70)
     print("                     BENCHMARK SUMMARY RESULTS")
     print("="*70)
@@ -163,7 +150,7 @@ def run_benchmark(
     print(f"| Avg Prompt Tokens           | {summary['avg_memory_prompt_tokens']:<15} | {summary['avg_baseline_prompt_tokens']:<15} | -{summary['overall_token_savings_pct']:.1f}% reduction   |")
     print(f"| Avg Total Tokens            | {summary['avg_memory_total_tokens']:<15} | {summary['avg_baseline_total_tokens']:<15} | -{((avg_base_total - avg_mem_total)/avg_base_total*100):.1f}% reduction   |")
     print(f"| Avg Latency                 | {summary['avg_memory_latency_s']}s{' '*11} | {summary['avg_baseline_latency_s']}s{' '*11} | {round(avg_mem_lat - avg_base_lat, 3):+}s latency      |")
-    print(f"| Retrieval Accuracy          | {summary['memory_accuracy_pct']}%{' '*12} | {summary['baseline_accuracy_pct']}%{' '*12} | {round(mem_accuracy - base_accuracy, 1):+}% accuracy     |")
+    print(f"| Answer keyword hit rate          | {summary['memory_accuracy_pct']}%{' '*12} | {summary['baseline_accuracy_pct']}%{' '*12} | {round(mem_accuracy - base_accuracy, 1):+} percentage points |")
     print("="*70)
 
     return summary
@@ -171,7 +158,8 @@ def run_benchmark(
 
 def main():
     parser = argparse.ArgumentParser(description="Run RepoMemory Benchmark")
-    parser.add_argument("--repo", default=".", help="Target repository directory")
+    add_index_arguments(parser)
+    parser.add_argument("--no-ollama", action="store_true", help="Use deterministic local retrieval")
     parser.add_argument("--tasks", default="tasks.json", help="Path to tasks.json")
     parser.add_argument("--output", default="results.csv", help="Output CSV path")
     parser.add_argument("--reindex", action="store_true", help="Force reindexing repository")
@@ -183,7 +171,7 @@ def main():
         tasks_file=args.tasks,
         output_csv=args.output,
         reindex=args.reindex,
-        model=args.model
+        model=args.model, backend=args.backend, db_path=args.db, offline=args.no_ollama
     )
 
 

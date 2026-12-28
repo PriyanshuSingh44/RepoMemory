@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from repomemory!")
+"""Repository indexing and question answering for coding agents."""

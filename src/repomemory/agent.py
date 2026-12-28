@@ -10,22 +10,20 @@ import time
 import json
 import argparse
 import requests
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional
 
-from tools import RepoMemoryTools, OLLAMA_TOOL_SCHEMAS
+from .indexer import add_index_arguments
+from .tools import RepoMemoryTools, OLLAMA_TOOL_SCHEMAS
 
 
 def estimate_tokens(text: str) -> int:
     """
-    Estimate token count accurately for code and English prompts.
+    Approximate token count for code and English prompts.
     Standard code/text tokenization roughly corresponds to ~3.5 to 4 characters per token.
     """
     if not text:
         return 0
-    # Average across words, punctuation, and code tokens
-    words = text.split()
     chars = len(text)
-    # Estimate: word-based + character length heuristic
     return max(1, int(chars / 3.8))
 
 
@@ -38,15 +36,16 @@ class CodingAgent:
         db_path: Optional[str] = None,
         ollama_url: str = "http://localhost:11434",
         model: str = "qwen2.5-coder:7b-instruct",
-        timeout: int = 45
+        timeout: int = 45,
+        *, backend: str = "keyword", offline: bool = False
     ):
         self.repo_path = os.path.abspath(repo_path)
         self.db_path = db_path
         self.ollama_url = ollama_url.rstrip("/")
         self.model = model
         self.timeout = timeout
-        self.tools = RepoMemoryTools(repo_path=self.repo_path, db_path=self.db_path)
-        self._is_ollama_online = None
+        self.tools = RepoMemoryTools(repo_path=self.repo_path, db_path=self.db_path, backend=backend)
+        self._is_ollama_online = False if offline else None
 
     def check_ollama(self) -> bool:
         """Check if local Ollama server is reachable."""
@@ -63,28 +62,14 @@ class CodingAgent:
         """Collect all repo files for the naive baseline context."""
         dump_parts = []
         total_chars = 0
-        all_files = self.tools.search_code.__self__.tools if hasattr(self.tools, "tools") else None
 
-        # Gather files directly from repo
-        ignore_dirs = {".git", "venv", ".venv", "__pycache__", "build", "dist", ".repomemory_db"}
-        for root, dirs, files in os.walk(self.repo_path):
-            dirs[:] = [d for d in dirs if d not in ignore_dirs and not d.startswith(".")]
-            for file in files:
-                if file.endswith((".py", ".md", ".json", ".txt", ".sh", ".toml")):
-                    abs_p = os.path.join(root, file)
-                    rel_p = os.path.relpath(abs_p, self.repo_path).replace("\\", "/")
-                    try:
-                        with open(abs_p, "r", encoding="utf-8", errors="ignore") as f:
-                            c = f.read()
-                        part = f"=== FILE: {rel_p} ===\n{c}\n"
-                        if total_chars + len(part) > max_chars:
-                            dump_parts.append(f"=== FILE: {rel_p} (truncated) ===\n{c[:5000]}\n")
-                            break
-                        dump_parts.append(part)
-                        total_chars += len(part)
-                    except Exception:
-                        continue
-        return "\n".join(dump_parts)
+        for path in self.tools.walk_repo_files():
+            part = f"=== FILE: {path} ===\n{self.tools.read_file(path)}\n"
+            dump_parts.append(part[:max_chars - total_chars])
+            total_chars += len(part)
+            if total_chars >= max_chars:
+                break
+        return "".join(dump_parts)
 
     def run_ollama_chat(
         self, messages: List[Dict[str, Any]], tools: Optional[List[Dict[str, Any]]] = None
@@ -112,6 +97,8 @@ class CodingAgent:
         RepoMemory Retrieval Mode:
         Agent retrieves relevant code/commits/notes using tools, then answers.
         """
+        if not question.strip():
+            raise ValueError("Question cannot be empty.")
         start_time = time.time()
         system_prompt = (
             "You are an expert coding assistant with access to tools for querying the repository memory. "
@@ -130,46 +117,48 @@ class CodingAgent:
         if self.check_ollama():
             try:
                 # Turn 1: LLM decides tool call
-                res = self.run_ollama_chat(messages, tools=OLLAMA_TOOL_SCHEMAS)
+                allowed = {"search_code", "recall_decisions"}
+                schemas = [s for s in OLLAMA_TOOL_SCHEMAS if s["function"]["name"] in allowed]
+                res = self.run_ollama_chat(messages, tools=schemas)
                 msg = res.get("message", {})
                 content = msg.get("content", "")
                 calls = msg.get("tool_calls", [])
 
-                total_prompt_tokens += res.get("prompt_eval_count", 0)
+                total_prompt_tokens = res.get("prompt_eval_count", total_prompt_tokens)
                 total_completion_tokens += res.get("eval_count", estimate_tokens(content))
                 messages.append(msg)
 
                 # Process tool calls
-                if calls:
-                    for call in calls:
-                        fn = call.get("function", {})
-                        fname = fn.get("name", "")
-                        fargs = fn.get("arguments", {})
-                        if isinstance(fargs, str):
-                            try:
-                                fargs = json.loads(fargs)
-                            except Exception:
-                                fargs = {"query": question}
-
-                        tool_calls_made.append({"name": fname, "args": fargs})
-                        tool_out = self.tools.execute_tool(fname, fargs)
-
-                        # Token cost of retrieved context
-                        total_prompt_tokens += estimate_tokens(tool_out)
-                        messages.append({
-                            "role": "tool",
-                            "name": fname,
-                            "content": tool_out
-                        })
-
-                    # Turn 2: LLM produces final answer with retrieved context
-                    final_res = self.run_ollama_chat(messages)
-                    final_msg = final_res.get("message", {})
-                    answer_text = final_msg.get("content", "")
-                    total_prompt_tokens += final_res.get("prompt_eval_count", 0)
-                    total_completion_tokens += final_res.get("eval_count", estimate_tokens(answer_text))
-                else:
-                    answer_text = content
+                if not calls:
+                    return self.answer_locally(question)
+                for call in calls:
+                    fn = call.get("function", {})
+                    fname = fn.get("name", "")
+                    if fname not in allowed:
+                        continue
+                    fargs = fn.get("arguments", {})
+                    if isinstance(fargs, str):
+                        try:
+                            fargs = json.loads(fargs)
+                        except Exception:
+                            fargs = {"query": question}
+                    tool_calls_made.append({"name": fname, "args": fargs})
+                    tool_out = self.tools.execute_tool(fname, fargs)
+                    messages.append({
+                        "role": "tool",
+                        "tool_name": fname,
+                        "content": tool_out
+                    })
+                if not tool_calls_made:
+                    return self.answer_locally(question)
+                # Turn 2: LLM produces final answer with retrieved context
+                final_res = self.run_ollama_chat(messages)
+                final_msg = final_res.get("message", {})
+                answer_text = final_msg.get("content", "")
+                total_prompt_tokens += final_res.get("prompt_eval_count", estimate_tokens(json.dumps(messages)))
+                total_completion_tokens += final_res.get("eval_count", estimate_tokens(answer_text))
+                if not answer_text.strip():
+                    return self.answer_locally(question)
 
                 latency = round(time.time() - start_time, 3)
                 return {
@@ -182,11 +171,17 @@ class CodingAgent:
                     "latency_sec": latency,
                     "backend": "ollama"
                 }
-            except Exception as e:
-                # Fall back to direct local retrieval execution if Ollama call fails
-                pass
+            except Exception as exc:
+                print(f"Ollama query failed, using local retrieval ({exc})", file=sys.stderr)
 
-        # Standalone local deterministic retrieval mode
+        return self.answer_locally(question)
+
+    def answer_locally(self, question: str) -> Dict[str, Any]:
+        """Retrieve evidence without invoking Ollama or any write tools."""
+        start_time = time.time()
+        total_prompt_tokens = estimate_tokens(question)
+        tool_calls_made = []
+
         # 1. Search code & decisions directly
         code_results = self.tools.search_code(question, k=4)
         dec_results = self.tools.recall_decisions(question, k=2)
@@ -207,16 +202,13 @@ class CodingAgent:
         total_prompt_tokens += context_tokens
 
         # Construct synthesised response based on retrieved excerpts
-        top_files = list({c["file_path"] for c in code_results}) if code_results else []
-        top_symbols = [c["symbol_name"] for c in code_results if c.get("symbol_name")]
-
         answer_lines = []
         if code_results:
             best_chunk = code_results[0]
             answer_lines.append(f"Found relevant implementation in **{best_chunk['file_path']}** (lines {best_chunk['start_line']}-{best_chunk['end_line']})")
             if best_chunk.get("symbol_name"):
                 answer_lines.append(f"Symbol: `{best_chunk['symbol_name']}` ({best_chunk.get('chunk_type', 'code')})")
-            answer_lines.append(f"\n```python\n{best_chunk['text']}\n```")
+            answer_lines.append(f"\n```\n{best_chunk['text']}\n```")
 
             if len(code_results) > 1:
                 other_locs = [f"{c['file_path']}:{c['start_line']}-{c['end_line']}" for c in code_results[1:3]]
@@ -307,20 +299,14 @@ class CodingAgent:
 
         answer_lines = [
             f"[Naive Baseline - Monolithic Context Dump ({len(file_dump):,} chars, ~{prompt_tokens:,} tokens)]",
-            "Without RepoMemory, the entire repository was concatenated directly into the prompt context.",
+            "Eligible files were concatenated up to the character limit.",
         ]
         if dump_matches:
             answer_lines.append("\nUnindexed matches spotted in raw monolithic dump:")
             for m in dump_matches:
                 answer_lines.append(f"  * {m}")
-            answer_lines.append("\nLimitations of output WITHOUT our project:")
-            answer_lines.append("  - No AST syntax boundaries: Function/class start & end lines are not isolated.")
-            answer_lines.append("  - No semantic ranking: Relies on literal keyword hits; conceptual queries fail.")
-            answer_lines.append("  - No architectural memory: Commit history and DECISIONS.md rationale are missed.")
-            answer_lines.append(f"  - Severe context bloat: Ingested {prompt_tokens:,} prompt tokens (needle-in-a-haystack risk).")
         else:
-            answer_lines.append("\nNo exact keyword matches isolated across the monolithic context dump.")
-            answer_lines.append(f"The monolithic context ({prompt_tokens:,} tokens) suffered severe attention dilution.")
+            answer_lines.append("\nNo keyword matches in the scanned headers.")
 
         answer_text = "\n".join(answer_lines)
         completion_tokens = estimate_tokens(answer_text)
@@ -387,72 +373,33 @@ def format_comparison_display(cmp_res: Dict[str, Any], repo_path: str = ".") -> 
     total_savings = cmp_res["total_savings_pct"]
     lat_diff = cmp_res["latency_diff_sec"]
 
-    tools_used = ", ".join(t["name"] for t in mem.get("tool_calls", [])) or "None"
-
-    lines = []
-    lines.append("=" * 80)
-    lines.append("         REPOMEMORY COMPARISON: OUTPUT WITH VS. WITHOUT OUR PROJECT")
-    lines.append("=" * 80)
-    lines.append(f"Query: \"{q}\"")
-    lines.append(f"Target Repo: {os.path.abspath(repo_path)}")
-    lines.append("")
-
-    lines.append("+" + "-" * 78 + "+")
-    lines.append("| [1] OUTPUT WITH OUR PROJECT (RepoMemory Retrieval Mode)                 |")
-    lines.append("+" + "-" * 78 + "+")
-    lines.append(f"* Ingestion Strategy: Syntactic AST Chunks + Semantic Vector Memory")
-    lines.append(f"* Tools Invoked:      {tools_used}")
-    lines.append(f"* Prompt Tokens:      {mem['prompt_tokens']:,} (Saved {savings:.1f}% context)")
-    lines.append(f"* Total Tokens:       {mem['total_tokens']:,}")
-    lines.append(f"* Latency:            {mem['latency_sec']}s")
-    lines.append(f"* Backend:            {mem.get('backend', 'unknown')}")
-    lines.append("\n--- Answer (Structured & Grounded) ---")
-    lines.append(mem["answer"])
-    lines.append("-" * 38)
-    lines.append("")
-
-    lines.append("+" + "-" * 78 + "+")
-    lines.append("| [2] OUTPUT WITHOUT OUR PROJECT (Naive Whole-File Dump Baseline)              |")
-    lines.append("+" + "-" * 78 + "+")
-    lines.append(f"* Ingestion Strategy: Monolithic Raw File Dump (Unindexed)")
-    lines.append(f"* Tools Invoked:      None (Raw context bloat)")
-    lines.append(f"* Prompt Tokens:      {base['prompt_tokens']:,} (Consumes entire context window)")
-    lines.append(f"* Total Tokens:       {base['total_tokens']:,}")
-    lines.append(f"* Latency:            {base['latency_sec']}s")
-    lines.append(f"* Backend:            {base.get('backend', 'unknown')}")
-    lines.append("\n--- Answer (Unindexed Baseline) ---")
-    lines.append(base["answer"])
-    lines.append("-" * 38)
-    lines.append("")
-
-    lines.append("=" * 80)
-    lines.append("                         HEAD-TO-HEAD COMPARISON SUMMARY")
-    lines.append("=" * 80)
-    lines.append(f"| Dimension                    | WITH Our Project (RepoMemory) | WITHOUT Our Project (Baseline) | Comparative Impact                 |")
-    lines.append(f"| :--------------------------- | :---------------------------- | :------------------------------ | :---------------------------------- |")
-    lines.append(f"| Prompt Tokens                | {str(mem['prompt_tokens']) + ' tokens':<29} | {str(base['prompt_tokens']) + ' tokens':<30} | -{savings:.1f}% reduction             |")
-    lines.append(f"| Total Tokens                 | {str(mem['total_tokens']) + ' tokens':<29} | {str(base['total_tokens']) + ' tokens':<30} | -{total_savings:.1f}% reduction             |")
-    lines.append(f"| Latency                      | {str(mem['latency_sec']) + 's':<29} | {str(base['latency_sec']) + 's':<30} | {lat_diff:+}s                       |")
-    lines.append(f"| Ingestion Strategy           | Syntactic AST Chunks (Top-k)  | Monolithic Raw File Dump        | 10x-15x more efficient context     |")
-    lines.append(f"| Code Boundary Precision      | Exact Function/Class Lines    | None (Lost in whole-repo dump)  | Eliminates irrelevant boilerplate   |")
-    lines.append(f"| Architectural Recall         | Active (DECISIONS.md/commits) | Absent (Unindexed / omitted)    | Retains developer 'why' & intent    |")
-    lines.append(f"| Context Overflow Risk        | Minimal (Safe for 8k/32k LLMs)| High (Exhausts context budget)  | Zero prompt truncation             |")
-    lines.append("=" * 80)
-
-    return "\n".join(lines)
+    return "\n".join([
+        f"Question: {q}",
+        f"Repository: {os.path.abspath(repo_path)}",
+        "Local token counts are estimates. Negative savings mean retrieval used more tokens.",
+        f"RepoMemory ({mem['backend']}) | {mem['prompt_tokens']} prompt tokens | {mem['total_tokens']} total | {mem['latency_sec']}s",
+        mem["answer"],
+        f"Baseline ({base['backend']}) | {base['prompt_tokens']} prompt tokens | {base['total_tokens']} total | {base['latency_sec']}s",
+        base["answer"],
+        f"Prompt savings {savings:.1f}% | Total savings {total_savings:.1f}% | Latency difference {lat_diff:+}s",
+    ])
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description="RepoMemory Coding Agent Runner")
     parser.add_argument("query", help="Question or query about the codebase")
-    parser.add_argument("--repo", default=".", help="Target repository directory")
+    add_index_arguments(parser)
+    parser.add_argument("--no-ollama", action="store_true", help="Use retrieval only and skip the Ollama connection")
     parser.add_argument("--mode", choices=["compare", "both", "repomemory", "baseline"], default="compare",
                         help="Execution mode: 'compare' (default: side-by-side comparison with vs without our project), 'repomemory' (with our project), 'baseline' (without our project)")
     parser.add_argument("--model", default="qwen2.5-coder:7b-instruct", help="Ollama model name")
     args = parser.parse_args()
 
-    agent = CodingAgent(repo_path=args.repo, model=args.model)
+    agent = CodingAgent(repo_path=args.repo, db_path=args.db, model=args.model, backend=args.backend, offline=args.no_ollama)
     print(f"Ollama connected: {agent.check_ollama()}")
+    print("Local token counts are estimates.")
 
     if args.mode in ["compare", "both"]:
         cmp_res = agent.compare_query(args.query)
@@ -460,6 +407,7 @@ def main():
     elif args.mode == "repomemory":
         print("\n=== [Mode: RepoMemory Tool Retrieval (WITH Our Project)] ===")
         res_mem = agent.run_query(args.query, mode="repomemory")
+        print(f"Backend: {res_mem['backend']}")
         print(f"Tool calls: {json.dumps(res_mem.get('tool_calls', []))}")
         print(f"Prompt Tokens: {res_mem['prompt_tokens']}")
         print(f"Completion Tokens: {res_mem['completion_tokens']}")
