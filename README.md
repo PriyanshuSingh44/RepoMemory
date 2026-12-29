@@ -30,16 +30,18 @@ The agent can open just those lines with its editor tools. RepoMemory runs local
 
 ## Install a release
 
-Use a dedicated Python 3.11+ virtual environment. The distribution is **repomemory-mcp**. The plain `repomemory` name on PyPI belongs to another project. Keep them in separate environments because they share an import name and a command.
+Use a dedicated Python 3.11+ virtual environment. The distribution is **repo-recall-mcp**. The plain `repomemory` name on PyPI belongs to another project. Keep them in separate environments because they share an import name and a command.
 
-Download the wheel from [GitHub Releases](https://github.com/PriyanshuSingh44/RepoMemory/releases) and run these commands in the download folder. Replace the project path with your own.
+Install [repo-recall-mcp](https://pypi.org/project/repo-recall-mcp/) and print your client configuration. Replace the project path with your own.
 
 ```sh
-python -m pip install ./repomemory_mcp-0.2.0-py3-none-any.whl
-repomemory-mcp --repo "/absolute/path/to/project" --print-config codex
+python -m pip install repo-recall-mcp==0.2.1
+repo-recall-mcp --repo "/absolute/path/to/project" --print-config codex
 ```
 
-Once [the PyPI listing](https://pypi.org/project/repomemory-mcp/) shows this repository and version, you can also install with `python -m pip install repomemory-mcp==0.2.0` or launch directly with `uvx repomemory-mcp@0.2.0 --repo "/absolute/path/to/project"`. Use a persistent install to generate editor configuration.
+You can also download the wheel from [GitHub Releases](https://github.com/PriyanshuSingh44/RepoMemory/releases/tag/v0.2.1) and install it with `python -m pip install ./repo_recall_mcp-0.2.1-py3-none-any.whl`.
+
+For a client that launches the server directly, use `uvx repo-recall-mcp@0.2.1 --repo "/absolute/path/to/project"`. Use a persistent installation for `--print-config`. The earlier `repomemory-mcp` command remains available as a compatibility alias.
 
 ## Install from a checkout
 
@@ -50,7 +52,7 @@ Use Python 3.11+ with SQLite FTS5. Git is optional for projects you search. Run 
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
-.\.venv\Scripts\repomemory-mcp.exe --repo . --print-config codex
+.\.venv\Scripts\repo-recall-mcp.exe --repo . --print-config codex
 ```
 
 ### macOS or Linux
@@ -58,14 +60,14 @@ py -3.11 -m venv .venv
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install .
-.venv/bin/repomemory-mcp --repo . --print-config codex
+.venv/bin/repo-recall-mcp --repo . --print-config codex
 ```
 
 ### With uv on any platform
 
 ```sh
 uv sync --locked
-uv run --locked repomemory-mcp --repo . --print-config codex
+uv run --locked repo-recall-mcp --repo . --print-config codex
 ```
 
 For the wheel installation walkthrough see [installing a shared copy](https://github.com/PriyanshuSingh44/RepoMemory/blob/main/GUIDE.md#installing-a-shared-copy).
@@ -85,7 +87,7 @@ For the wheel installation walkthrough see [installing a shared copy](https://gi
 | Claude Code | `--print-config claude` | Project `.mcp.json` or [use the CLI](https://github.com/PriyanshuSingh44/RepoMemory/blob/main/GUIDE.md#claude-code) |
 | VS Code | `--print-config vscode` | Workspace `.vscode/mcp.json` for clients using the `servers` format, or use **MCP: Add Server** |
 
-Keep the installation directory in place. The client starts the server itself. Running `repomemory-mcp --repo .` by hand waits for protocol messages.
+Keep the installation directory in place. The client starts the server itself. Running `repo-recall-mcp --repo .` by hand waits for protocol messages.
 
 ## What the agent can call
 

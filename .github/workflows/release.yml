@@ -39,7 +39,8 @@ jobs:
           package, = server["packages"]
           assert os.environ["GITHUB_REF_NAME"] == "v" + project["version"]
           assert server["version"] == package["version"] == project["version"]
-          assert package["identifier"] == project["name"] == "repomemory-mcp"
+          assert package["identifier"] == project["name"] == "repo-recall-mcp"
+          assert project["scripts"][project["name"]] == "repomemory.mcp_server:main"
           assert f"<!-- mcp-name: {server['name']} -->" in Path("README.md").read_text(encoding="utf-8")
           PY
       - name: Test packaged distribution
@@ -47,7 +48,8 @@ jobs:
           uv build
           python -m pip install dist/*.whl
           python -m unittest -v
-          repomemory-mcp --repo . --print-config codex
+          repo-recall-mcp --repo . --print-config codex
+          repomemory-mcp --help
       - name: Assemble release bundle
         run: |
           zip -q "dist/RepoMemory-$GITHUB_REF_NAME.zip" README.md GUIDE.md DECISIONS.md LICENSE server.json pyproject.toml uv.lock benchmark.py tasks.json test_*.py src/repomemory/*.py
@@ -81,7 +83,7 @@ jobs:
           elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "RepoMemory $GITHUB_REF_NAME" --generate-notes \
-              --notes "Local MCP search for code, design decisions and Git history. Download the RepoMemory ZIP for the wheel, source and setup guide. Install the wheel in a Python 3.11+ virtual environment, then run **repomemory-mcp --repo . --print-config codex**. Keyword search works without model downloads. Semantic search is optional." \
+              --notes "Local MCP search for code, design decisions and Git history. Download the RepoMemory ZIP for the wheel, source and setup guide. Install the wheel in a Python 3.11+ virtual environment, then run **repo-recall-mcp --repo . --print-config codex**. Keyword search works without model downloads. Semantic search is optional." \
               dist/*.whl dist/*.tar.gz dist/*.zip dist/server.json dist/SHA256SUMS
           else
             echo "Select an existing GitHub release tag." >&2
@@ -104,7 +106,7 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir dist \
             --pattern '*.whl' --pattern '*.tar.gz' --pattern SHA256SUMS
           cd dist
-          grep -E '  repomemory_mcp-.*\.(whl|tar\.gz)$' SHA256SUMS | sha256sum -c -
+          grep -E '  repo_recall_mcp-.*\.(whl|tar\.gz)$' SHA256SUMS | sha256sum -c -
           mv SHA256SUMS "$RUNNER_TEMP/"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
@@ -124,7 +126,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           test "$(jq -r .version server.json)" = "$version"
           for i in {1..12}; do
-            if curl -fsS "https://pypi.org/pypi/repomemory-mcp/$version/json" -o package.json; then
+            if curl -fsS "https://pypi.org/pypi/repo-recall-mcp/$version/json" -o package.json; then
               break
             fi
             sleep 10

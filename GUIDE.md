@@ -15,7 +15,7 @@ Start with [the quick setup](README.md#install-from-a-checkout) if you have the 
 
 There are two folders to keep straight. **RepoMemory's installation** contains the server and its dependencies. **The target project** is the codebase you choose with `--repo`. Install once and generate a separate configuration for each project. A project can be an ordinary folder without Git.
 
-Get the wheel or the **RepoMemory-0.2.0.zip** bundle from [GitHub Releases](https://github.com/PriyanshuSingh44/RepoMemory/releases). The distribution name is **repomemory-mcp**. The Python module is still `repomemory`. A different PyPI project owns the shorter distribution name. Use a separate virtual environment to avoid conflicting files and commands.
+Get the wheel or the **RepoMemory-v0.2.1.zip** bundle from [GitHub Releases](https://github.com/PriyanshuSingh44/RepoMemory/releases). The distribution name is **repo-recall-mcp**. The Python module is still `repomemory`. A different PyPI project owns the shorter distribution name. Use a separate virtual environment to avoid conflicting files and commands.
 
 A wheel is an installable Python package. If you receive the release ZIP, extract it and open a terminal there. Use Python 3.11 or newer. The first installation needs access to dependency packages. You do not need an account, a GPU or a local LLM for keyword search.
 
@@ -24,8 +24,8 @@ A wheel is an installable Python package. If you receive the release ZIP, extrac
 ```powershell
 py -3.11 -m venv "$HOME/repomemory-env"
 $bin = "$HOME/repomemory-env/Scripts"
-& "$bin/python.exe" -m pip install ./repomemory_mcp-0.2.0-py3-none-any.whl
-& "$bin/repomemory-mcp.exe" --repo "C:/work/my app" --print-config codex
+& "$bin/python.exe" -m pip install ./repo_recall_mcp-0.2.1-py3-none-any.whl
+& "$bin/repo-recall-mcp.exe" --repo "C:/work/my app" --print-config codex
 ```
 
 Use `python` in place of `py -3.11` when that is your Python 3.11+ command. Quoted paths and PowerShell's call operator `&` handle spaces without activating the environment.
@@ -35,11 +35,11 @@ Use `python` in place of `py -3.11` when that is your Python 3.11+ command. Quot
 ```sh
 python3 -m venv "$HOME/repomemory-env"
 bin="$HOME/repomemory-env/bin"
-"$bin/python" -m pip install ./repomemory_mcp-0.2.0-py3-none-any.whl
-"$bin/repomemory-mcp" --repo "$HOME/work/my app" --print-config codex
+"$bin/python" -m pip install ./repo_recall_mcp-0.2.1-py3-none-any.whl
+"$bin/repo-recall-mcp" --repo "$HOME/work/my app" --print-config codex
 ```
 
-Replace the example target with an existing project. Keep the environment after installation. The wheel installs three commands. `repomemory-index` prepares the cache, `repomemory-mcp` connects a client and `repomemory` is a human-readable terminal demo.
+Replace the example target with an existing project. Keep the environment after installation. The wheel installs three primary commands. `repomemory-index` prepares the cache, `repo-recall-mcp` connects a client and `repomemory` is a human-readable terminal demo.
 
 The remaining commands assume the environment is active. Run `& "$bin/Activate.ps1"` in PowerShell or `. "$bin/activate"` in a POSIX shell if you used the wheel instructions. You can also use the full paths above. For source installations use `.venv` in the checkout.
 
@@ -86,10 +86,10 @@ The [official server tutorial](https://modelcontextprotocol.io/docs/develop/buil
 Run one of these commands with the actual path. The generator prints text. It never edits your client configuration. Copy only the new server entry into an existing file. Avoid duplicate TOML tables or JSON keys. Restart or reconnect after changing arguments.
 
 ```sh
-repomemory-mcp --repo "/absolute/path/to/project" --print-config codex
-repomemory-mcp --repo "/absolute/path/to/project" --print-config cursor
-repomemory-mcp --repo "/absolute/path/to/project" --print-config claude
-repomemory-mcp --repo "/absolute/path/to/project" --print-config vscode
+repo-recall-mcp --repo "/absolute/path/to/project" --print-config codex
+repo-recall-mcp --repo "/absolute/path/to/project" --print-config cursor
+repo-recall-mcp --repo "/absolute/path/to/project" --print-config claude
+repo-recall-mcp --repo "/absolute/path/to/project" --print-config vscode
 ```
 
 The generated command uses the installed Python interpreter and `-I -m repomemory.mcp_server`. Isolated mode avoids accidentally loading a package from the client's working directory. Keep the virtual environment where it was created. Regenerate the configuration after moving or recreating it.
@@ -128,7 +128,7 @@ Both accept a JSON object using `mcpServers`. Cursor supports project `.cursor/m
 From the project directory, you can use the [Claude Code MCP CLI](https://code.claude.com/docs/en/mcp) with the absolute executable path.
 
 ```sh
-claude mcp add --transport stdio repomemory -- "/home/me/repomemory-env/bin/repomemory-mcp" --repo "/home/me/work/app"
+claude mcp add --transport stdio repomemory -- "/home/me/repomemory-env/bin/repo-recall-mcp" --repo "/home/me/work/app"
 claude mcp list
 ```
 
@@ -140,7 +140,7 @@ Use **MCP: Add Server**, choose **Command (stdio)** and supply the absolute serv
 
 ### Other clients
 
-Use a local stdio server with command set to the absolute `repomemory-mcp` executable and arguments set to `["--repo", "/absolute/project"]`. There is no server URL. An HTTP-only or hosted client without local process access cannot launch this package directly. In WSL, containers and SSH workspaces, paths must work on the machine that launches the server.
+Use a local stdio server with command set to the absolute `repo-recall-mcp` executable and arguments set to `["--repo", "/absolute/project"]`. There is no server URL. An HTTP-only or hosted client without local process access cannot launch this package directly. In WSL, containers and SSH workspaces, paths must work on the machine that launches the server.
 
 ## Try a complete example
 
@@ -236,10 +236,10 @@ Use this when the question and implementation use different words. In an activat
 ```sh
 python -m pip install ".[semantic]"
 repomemory-index --repo . --backend semantic
-repomemory-mcp --repo . --backend semantic --print-config codex
+repo-recall-mcp --repo . --backend semantic --print-config codex
 ```
 
-For the shared wheel, the pip argument becomes `"./repomemory_mcp-0.2.0-py3-none-any.whl[semantic]"`. With uv use `uv sync --locked --extra semantic` and include `--extra semantic` with each `uv run` command using that extra. The generated client command uses Python directly.
+For the shared wheel, the pip argument becomes `"./repo_recall_mcp-0.2.1-py3-none-any.whl[semantic]"`. With uv use `uv sync --locked --extra semantic` and include `--extra semantic` with each `uv run` command using that extra. The generated client command uses Python directly.
 
 Chroma and Sentence Transformers bring native dependencies, including PyTorch. Available wheels depend on the OS and Python version. Model loading first checks for cached MiniLM files and can download missing weights. Build the index once from a terminal before the first agent request. Windows initializes the numerical libraries before the stdio reader. The generated Codex configuration allows extra startup time for this mode.
 
@@ -287,9 +287,13 @@ After tightening exclusions refresh the index. If sensitive material was cached,
 | A note was saved but indexing failed | Inspect `DECISIONS.md` and rerun indexing. Do not append the same note again |
 | A client requires a URL | This release only provides a locally launched stdio server |
 
+### Upgrading to 0.2.1
+
+The distribution is now `repo-recall-mcp`. Install it in a new virtual environment to avoid collisions with older installations. If you installed the 0.2.0 wheel, the original `repomemory-mcp` command remains available as an alias. Regenerate client configurations that reference an old interpreter. The Python package, repository cache and Markdown files keep their existing names.
+
 ### Upgrading from 0.1
 
-From the checkout, run `python -m pip install .` in your virtual environment or `uv sync --locked`. The executable commands are `repomemory`, `repomemory-index` and `repomemory-mcp`. Update any launchers that used root scripts to call these commands. Python integrations should import from the installed package, for example `from repomemory.tools import RepoMemoryTools`.
+From the checkout, run `python -m pip install .` in your virtual environment or `uv sync --locked`. The executable commands are `repomemory`, `repomemory-index` and `repo-recall-mcp`. Update any launchers that used root scripts to call these commands. Python integrations should import from the installed package, for example `from repomemory.tools import RepoMemoryTools`.
 
 Reinstall from the new source or wheel. Keyword search is now the default. For earlier vector behavior install the semantic extra and select `--backend semantic`. The old Chroma files and JSON manifest stay untouched. Version 0.2 builds `search.sqlite3` or `semantic.sqlite3` plus `vectors/` for the semantic backend. Regenerate your client entry. Add `--allow-notes` only where you want the fifth tool.
 
@@ -312,14 +316,14 @@ The benchmark writes `results.csv` by default. The example above writes `local-r
 
 The workflow in `.github/workflows/release.yml` builds distributions, installs the wheel, runs the tests and verifies the MCP manifest before publishing a GitHub release. The ZIP includes the wheel, documentation, license, manifest and source. Only the wheel and source archive go to PyPI.
 
-For a local check run `uv lock --check`, `uv build` and `python -m unittest -v` from an installed checkout. For the next version update `pyproject.toml`, both versions in `server.json`, the wheel examples and `uv.lock`. Push the tested commit and a matching tag such as `v0.2.1`. A tag that disagrees with the package version stops the build.
+For a local check run `uv lock --check`, `uv build` and `python -m unittest -v` from an installed checkout. For the next version update `pyproject.toml`, both versions in `server.json`, the wheel examples and `uv.lock`. Push the tested commit and a matching tag such as `v0.2.2`. A tag that disagrees with the package version stops the build.
 
 #### Enable PyPI and MCP Registry publication
 
-1. On [PyPI's publishing page](https://pypi.org/manage/account/publishing/), create a pending GitHub trusted publisher for the first release. Use project `repomemory-mcp`, owner `PriyanshuSingh44`, repository `RepoMemory`, workflow `release.yml` and environment `pypi`. If you already own the PyPI project, configure the publisher in its project settings.
+1. On [PyPI's publishing page](https://pypi.org/manage/account/publishing/), create a pending GitHub trusted publisher for the first release. Use project `repo-recall-mcp`, owner `PriyanshuSingh44`, repository `RepoMemory`, workflow `release.yml` and environment `pypi`. If you already own the PyPI project, configure the publisher in its project settings.
 2. For an existing GitHub release, open [Release RepoMemory](https://github.com/PriyanshuSingh44/RepoMemory/actions/workflows/release.yml), choose **Run workflow** and select the release **tag**. This publishes the existing GitHub assets. A run on a branch is rejected.
 3. For automatic publication on future version tags, set the GitHub Actions repository variable `PYPI_ENABLED` to `true`. Leave it unset for GitHub-only releases with manual registry publication. Keep access to version tags and the `pypi` environment limited to trusted maintainers.
 4. The PyPI job uses GitHub's short-lived identity token. After verifying the published version and README ownership marker, the MCP job signs in with GitHub OIDC and submits `server.json`. No long-lived publishing token is committed. See [PyPI trusted publishing](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/) and [MCP publishing](https://modelcontextprotocol.io/registry/github-actions).
 5. Confirm the wheel and source hashes against the GitHub release and check the registry entry before advertising the release. If the registry alone fails, rerun the failed job. Never reuse a version for different code.
 
-To uninstall, remove the client entry, restart the client and run `python -m pip uninstall repomemory-mcp` in its environment. Keep the Markdown notes and remove only the dedicated cache if desired.
+To uninstall, remove the client entry, restart the client and run `python -m pip uninstall repo-recall-mcp` in its environment. Keep the Markdown notes and remove only the dedicated cache if desired.
