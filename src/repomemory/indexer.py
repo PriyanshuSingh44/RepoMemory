@@ -3,15 +3,21 @@
 import argparse
 import ast
 import hashlib
+import multiprocessing
 import os
 import stat
 import subprocess
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Dict, List
 
 from pathspec import GitIgnoreSpec
 
 from .storage import IndexStore, SemanticStore
+from . import symbols
 
 DEFAULT_IGNORE_DIRS = {
     ".git", "node_modules", "venv", ".venv", "__pycache__", "build", "dist",
@@ -184,15 +190,23 @@ def chunk_markdown(content: str, rel_path: str) -> List[Dict[str, Any]]:
 
 DOCUMENTS = {"decisions.md", "notes.md", "architecture.md", "readme.md"}
 MAX_BYTES = 500 * 1024
+PARALLEL_MIN_FILES = 512
+
+
+def _code_rows(source, path, content):
+    """Workers receive only checked text. The parent retains all file and DB access."""
+    return IndexStore.rows(source, "code", RepoIndexer.entries(path, content))
 
 
 def linked(path):
-    """Skip symbolic links and Windows junctions, including broken links."""
-    if path.is_symlink():
-        return True
-    if os.name == "nt" and path.exists():
-        return getattr(path.lstat(), "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
-    return False
+    """Check symlinks and Windows junctions with a single metadata lookup."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or (
+        os.name == "nt" and getattr(info, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
+    )
 
 
 def ignore_spec(path):
@@ -204,7 +218,14 @@ def ignore_spec(path):
 class RepoIndexer:
     """Index one trusted directory into a dedicated, disposable local cache."""
 
-    def __init__(self, repo_path=".", db_path=None, model_name="all-MiniLM-L6-v2", *, backend="keyword"):
+    def __init__(self, repo_path=".", db_path=None, model_name="all-MiniLM-L6-v2", *,
+                 backend="keyword", workers=1):
+        # Only guarded CLI entry points opt in to spawning by default.
+        if workers is None:
+            workers = min(3, max(1, (getattr(os, "process_cpu_count", os.cpu_count)() or 1) - 1))
+        if workers not in range(1, 5):
+            raise ValueError("Choose between 1 and 4 workers.")
+        self.workers = workers
         root = Path(repo_path).resolve()
         if not root.is_dir():
             raise NotADirectoryError(f"Repository directory does not exist: {root}")
@@ -222,7 +243,7 @@ class RepoIndexer:
             raise ValueError(f"Unknown backend: {backend}")
         self.ready = False
 
-    def walk_repo_files(self) -> List[str]:
+    def walk_repo_files(self, *, check_binary=True) -> List[str]:
         """Apply nested Git ignore rules and root .repomemoryignore exclusions."""
         root = Path(self.repo_path)
         exclusions = ignore_spec(root / ".repomemoryignore")
@@ -232,10 +253,20 @@ class RepoIndexer:
             local = folder / ".gitignore"
             if local.is_file():
                 rules = [*rules, (folder, ignore_spec(local))]
-            for path in folder.iterdir():
-                if path.name.startswith(".") or linked(path) or path == Path(self.db_path):
+            # DirEntry reuses directory metadata on Windows. Close the handle
+            # before descending so deep trees don't exhaust open descriptors.
+            with os.scandir(folder) as scan:
+                children = list(scan)
+            for child in children:
+                if child.name.startswith(".") or child.is_symlink():
                     continue
-                is_dir = path.is_dir()
+                path = folder / child.name
+                if path == Path(self.db_path):
+                    continue
+                info = child.stat(follow_symlinks=False)
+                if os.name == "nt" and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+                    continue
+                is_dir = stat.S_ISDIR(info.st_mode)
                 suffix = "/" if is_dir else ""
                 relative = path.relative_to(root).as_posix()
                 if exclusions.match_file(relative + suffix):
@@ -256,7 +287,8 @@ class RepoIndexer:
                     continue
                 if path.suffix.lower() in {".md", ".txt"} and relative.lower() not in DOCUMENTS:
                     continue
-                if path.is_file() and path.stat().st_size <= MAX_BYTES and not is_binary_file(path):
+                if (stat.S_ISREG(info.st_mode) and info.st_size <= MAX_BYTES
+                        and (not check_binary or not is_binary_file(path))):
                     files.append(relative)
 
         visit(root, [])
@@ -285,7 +317,7 @@ class RepoIndexer:
         return entries
 
     @staticmethod
-    def entries(path, content):
+    def entries(path, content, *, declarations=True):
         if path.lower() in DOCUMENTS:
             return [
                 (dict(source_type="doc", file_name=path, title=c["symbol_name"],
@@ -294,6 +326,8 @@ class RepoIndexer:
             ]
         chunker = chunk_python_ast if path.lower().endswith(".py") else chunk_by_line_window
         chunks = chunker(content, path)
+        if declarations and path.lower().endswith(symbols.SUFFIXES):
+            symbols.annotate(chunks, content, path)
         entries = []
         for chunk in chunks:
             body = chunk.pop("text")
@@ -303,7 +337,8 @@ class RepoIndexer:
     def index_repo(self, force=False) -> Dict[str, int]:
         """Incremental re-indexing tracks file changes by digest and skips unchanged files."""
         self.ready = False
-        files = self.walk_repo_files()
+        # Sniff binary data during the full read instead of opening every file twice.
+        files = self.walk_repo_files(check_binary=False)
         commits = self.git_commits()
         pending = self.store.folder / "semantic.pending"
         stats = dict(files_scanned=len(files), files_indexed=0, files_skipped=0,
@@ -318,40 +353,117 @@ class RepoIndexer:
             for meta, body in commits:
                 sources["knowledge:git:" + meta["commit_hash"]] = (None, (meta, body))
 
-            # Remove obsolete entries once. Hashing in a first pass bounds memory
-            # usage even on the first build of a large checkout.
-            changed = {}
-            for source, (path, entry) in sources.items():
-                digest = compute_sha256(self.read_file(path) if path else entry[1])
-                if force or old.get(source) != digest:
-                    changed[source] = digest
-                elif path:
+            # Group invalidations for one database scan without retaining all file bodies.
+            existing = [] if force else [s for s in sources if s in old]
+            unchanged = set()
+            for source, content in self._read_sources(existing, sources):
+                path = sources[source][0]
+                if content is None or old[source] != self.digest(path, content):
+                    continue
+                unchanged.add(source)
+                if path:
                     stats["files_skipped"] += 1
 
-            obsolete = (old.keys() - sources.keys()) | (old.keys() & changed.keys())
+            changed = [s for s in sources if s not in unchanged]
+            obsolete = old.keys() - unchanged
             if self.backend == "semantic" and (obsolete or changed):
                 pending.touch()
             if obsolete:
                 self.store.remove(db, obsolete)
                 db.executemany("DELETE FROM sources WHERE source = ?", ((s,) for s in obsolete))
-            for source, digest in changed.items():
+            for source, content, rows in self._prepared_sources(changed, sources):
                 path, entry = sources[source]
                 kind = source.split(":", 1)[0]
-                if path:
-                    content = self.read_file(path)
-                    digest = compute_sha256(content)
-                    entries = self.entries(path, content)
-                    stats["files_indexed"] += 1
-                    stats["notes_indexed" if kind == "knowledge" else "chunks_added"] += len(entries)
+                if content is None:
+                    stats["files_scanned"] -= 1
+                    continue
+                if rows is not None:
+                    self.store.insert(db, rows)
+                    count = len(rows)
                 else:
-                    entries = [entry]
+                    entries = (self.entries(path, content, declarations=self.backend == "keyword")
+                               if path else [entry])
+                    self.store.add(db, source, kind, entries)
+                    count = len(entries)
+                if path:
+                    stats["files_indexed"] += 1
+                    stats["notes_indexed" if kind == "knowledge" else "chunks_added"] += count
+                else:
                     stats["commits_indexed"] += 1
-                self.store.add(db, source, kind, entries)
+                digest = self.digest(path, content)
                 db.execute("INSERT INTO sources VALUES (?, ?)", (source, digest))
         if self.backend == "semantic":
             pending.unlink(missing_ok=True)
         self.ready = True
         return stats
+
+    def _prepared_sources(self, keys, sources):
+        """Pipeline CPU work with one ordered writer, bounding queued file bodies."""
+        inputs = self._read_sources(keys, sources)
+        if (self.backend != "keyword" or self.workers == 1 or
+                sum(key.startswith("code:") for key in keys) < PARALLEL_MIN_FILES):
+            for key, content in inputs:
+                yield key, content, None
+            return
+
+        # Spawn avoids inheriting an active SQLite connection or MCP reader threads.
+        # Keep inputs until delivery so an unavailable pool can fall back in order.
+        pending = deque()
+        with ExitStack() as stack:
+            try:
+                pool = stack.enter_context(ProcessPoolExecutor(
+                    max_workers=self.workers, mp_context=multiprocessing.get_context("spawn")))
+            except (OSError, NotImplementedError):
+                pool = None
+            while True:
+                while len(pending) < 4 * self.workers:
+                    item = next(inputs, None)
+                    if item is None:
+                        break
+                    key, content = item
+                    future = None
+                    if pool and content is not None and key.startswith("code:"):
+                        try:
+                            future = pool.submit(_code_rows, key, sources[key][0], content)
+                        except (OSError, BrokenProcessPool):
+                            pool = None
+                    pending.append((key, content, future))
+                if not pending:
+                    return
+                key, content, future = pending.popleft()
+                try:
+                    rows = future.result() if future else None
+                except BrokenProcessPool:
+                    pool = rows = None
+                yield key, content, rows
+
+    def _read_sources(self, keys, sources):
+        """Overlap file reads only. Preserve source order and bound queued bodies."""
+        def read(key):
+            path, entry = sources[key]
+            return key, self._read_indexable(path) if path else entry[1]
+
+        if len(keys) < 64:
+            yield from map(read, keys)
+            return
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for start in range(0, len(keys), 16):
+                yield from pool.map(read, keys[start:start + 16])
+
+    def _read_indexable(self, path):
+        try:
+            text = self.read_file(path)
+        except (FileNotFoundError, PermissionError, IsADirectoryError):
+            # The file may have vanished or become unreadable since the walk.
+            return None
+        return None if "\x00" in text[:1024] else text
+
+    def digest(self, path, content):
+        digest = compute_sha256(content)
+        # Refresh pre-declaration keyword caches without rebuilding unrelated files.
+        if self.backend == "keyword" and path and path.lower().endswith(symbols.SUFFIXES):
+            return "symbols-v1:" + digest
+        return digest
 
     def read_file(self, relative):
         path = Path(self.repo_path, relative)
@@ -363,6 +475,8 @@ class RepoIndexer:
 def add_index_arguments(parser, *, required=False):
     parser.add_argument("--repo", required=required, default=".", help="Target project directory")
     parser.add_argument("--db", help="Dedicated cache directory (default: <repo>/.repomemory_db)")
+    parser.add_argument("--workers", type=int, choices=range(1, 5),
+                        help="Large keyword builds only. Default up to 3 processes, 1 disables them.")
     parser.add_argument("--backend", choices=["keyword", "semantic"], default="keyword",
                         help="SQLite full-text search (default) or optional MiniLM + Chroma")
 
@@ -372,7 +486,7 @@ def main():
     add_index_arguments(parser)
     parser.add_argument("--force", action="store_true", help="Rebuild all entries for this backend")
     args = parser.parse_args()
-    indexer = RepoIndexer(args.repo, args.db, backend=args.backend)
+    indexer = RepoIndexer(args.repo, args.db, backend=args.backend, workers=args.workers)
     print(f"Indexing {indexer.repo_path} with {args.backend} search")
     for key, count in indexer.index_repo(force=args.force).items():
         print(f"{key}: {count}")

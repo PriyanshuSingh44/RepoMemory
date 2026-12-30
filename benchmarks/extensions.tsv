@@ -1,0 +1,31 @@
+set	path	line	symbol	question
+dev	git/src/autofetch.ts	11	AutoFetcher	Where does Git periodically check the remote for new commits?
+dev	git/src/blame.ts	677	GitBlameStatusBarItem	Where does the status bar show who last changed the selected line?
+dev	git/src/git.ts	869	GitStatusParser	What parses the output of git status into file changes?
+dev	git/src/cloneManager.ts	27	CloneManager	Which component manages cloning repositories?
+dev	git/src/branchProtection.ts	17	GitBranchProtectionProvider	How does the Git extension decide which branches are protected?
+dev	github/src/pushErrorHandler.ts	98	GithubPushErrorHandler	Who handles a failed push to GitHub?
+dev	github/src/shareProviders.ts	11	VscodeDevShareProvider	Where is the share link for opening a GitHub file in vscode.dev created?
+dev	markdown-language-features/src/languageFeatures/linkUpdater.ts	34	UpdateLinksOnFileRenameHandler	What fixes Markdown links when a file is renamed?
+dev	markdown-language-features/src/commands/copyImage.ts	10	CopyImageCommand	Which Markdown command copies an image to the clipboard?
+dev	markdown-language-features/src/preview/previewManager.ts	76	MarkdownPreviewManager	Where are open Markdown preview panels managed?
+dev	markdown-language-features/src/languageFeatures/copyFiles/newFilePathGenerator.ts	13	NewFilePathGenerator	How is an available destination path picked for files copied into Markdown?
+dev	markdown-language-features/src/client/fileWatchingManager.ts	18	FileWatcherManager	What manages file watchers for the Markdown language client?
+dev	typescript-language-features/src/languageFeatures/updatePathsOnRename.ts	45	UpdateImportsOnFileRenameHandler	What updates import paths after moving a TypeScript file?
+dev	typescript-language-features/src/languageFeatures/tagClosing.ts	16	TagClosing	Where does the TypeScript extension automatically close JSX tags?
+dev	typescript-language-features/src/languageFeatures/signatureHelp.ts	15	TypeScriptSignatureHelpProvider	What supplies parameter hints while typing TypeScript function calls?
+dev	typescript-language-features/src/tsServer/requestQueue.ts	35	RequestQueue	Where are requests queued for the TypeScript server?
+dev	typescript-language-features/src/tsServer/versionManager.ts	22	TypeScriptVersionManager	Where can the user switch which TypeScript version is active?
+dev	merge-conflict/src/mergeConflictParser.ts	22	MergeConflictParser	What parses merge conflict markers in a document?
+dev	ipynb/src/notebookAttachmentCleaner.ts	29	AttachmentCleaner	What cleans up unused notebook attachments?
+dev	ipynb/src/notebookImagePaste.ts	49	DropOrPasteEditProvider	How can users drop or paste pictures into notebook cells?
+holdout	git/src/historyProvider.ts	44	GitHistoryProvider	What provides repository history for source control?
+holdout	git/src/decorationProvider.ts	25	GitIgnoreDecorationProvider	Which part of Git visually marks ignored files in the explorer?
+holdout	github/src/remoteSourcePublisher.ts	10	GithubRemoteSourcePublisher	Where do we publish a local repository to GitHub?
+holdout	markdown-language-features/src/preview/security.ts	92	PreviewSecuritySelector	Where can users choose security settings for Markdown previews?
+holdout	markdown-language-features/src/languageFeatures/updateLinksOnPaste.ts	10	UpdatePastedLinksEditProvider	What rewrites relative links when pasting Markdown?
+holdout	markdown-language-features/src/commands/insertResource.ts	41	InsertImageFromWorkspace	Which command adds a picture from the workspace to Markdown?
+holdout	typescript-language-features/src/languageFeatures/workspaceSymbols.ts	35	TypeScriptWorkspaceSymbolProvider	Where can I search for TypeScript symbols across the workspace?
+holdout	typescript-language-features/src/tsServer/fileWatchingManager.ts	19	FileWatcherManager	Where are file watchers managed for the TypeScript server?
+holdout	typescript-language-features/src/languageFeatures/jsDocCompletions.ts	36	JsDocCompletionProvider	Which provider offers completion suggestions for JSDoc comments?
+holdout	ipynb/src/notebookSerializer.web.ts	11	NotebookSerializer	Where is the web implementation for serializing Jupyter notebooks?

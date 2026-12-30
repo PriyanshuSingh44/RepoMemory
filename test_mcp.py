@@ -1,5 +1,6 @@
 """Integration test using a real stdio client, a local index and a temporary repository."""
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from unittest.mock import patch
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from repomemory.indexer import RepoIndexer
+from repomemory.indexer import PARALLEL_MIN_FILES, RepoIndexer
 
 
 class GitInputTest(unittest.TestCase):
@@ -35,6 +36,8 @@ class RepositoryServerTest(unittest.IsolatedAsyncioTestCase):
                 command=sys.executable,
                 args=["-I", "-m", "repomemory.mcp_server", "--repo", directory, "--allow-notes",
                       "--backend", os.environ.get("TEST_BACKEND", "keyword")],
+                env={key: os.environ[key] for key in ("HF_HUB_OFFLINE", "ANONYMIZED_TELEMETRY")
+                     if key in os.environ},
                 cwd=directory,
             )
             async with stdio_client(server) as streams, ClientSession(*streams) as client:
@@ -84,12 +87,15 @@ class RepositoryServerTest(unittest.IsolatedAsyncioTestCase):
             repo = Path(directory)
             (repo / "src").mkdir()
             (repo / "src" / "pay.ts").write_text("export function calculateTax() {}\n")
+            for i in range(PARALLEL_MIN_FILES):
+                (repo / "src" / f"item{i}.ts").write_text(f"class Item{i} {{}}")
             (repo / "ignored.py").write_text("calculate_tax = 'private'\n")
             (repo / ".gitignore").write_text("ignored.py\n")
 
             def config(client):
                 result = subprocess.run(
-                    [sys.executable, "-I", "-m", "repomemory.mcp_server", "--repo", ".", "--print-config", client],
+                    [sys.executable, "-I", "-m", "repomemory.mcp_server", "--repo", ".",
+                     "--workers", "2", "--print-config", client],
                     cwd=repo, capture_output=True, text=True, check=True,
                 )
                 if client == "codex":
@@ -97,6 +103,8 @@ class RepositoryServerTest(unittest.IsolatedAsyncioTestCase):
                 return json.loads(result.stdout)["servers" if client == "vscode" else "mcpServers"]["repomemory"]
 
             entry = config("codex")
+            self.assertEqual(entry["tool_timeout_sec"], 600)
+            self.assertEqual(entry["args"][-2:], ["--workers", "2"])
             for client_name in ("cursor", "claude", "vscode"):
                 self.assertEqual(config(client_name)["args"], entry["args"])
             server = StdioServerParameters(command=entry["command"], args=entry["args"])
@@ -107,6 +115,9 @@ class RepositoryServerTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(tools["search_code"].annotations.readOnlyHint)
                 self.assertTrue((await client.call_tool("save_note", {"text": "do not create"})).isError)
                 self.assertFalse((repo / "DECISIONS.md").exists())
-                answer = await client.call_tool("search_code", {"query": "calculateTax"})
-                self.assertEqual(answer.content[0].text, "src/pay.ts:1-1")
+                answer = await asyncio.wait_for(
+                    client.call_tool("search_code", {"query": "calculateTax"}), timeout=30)
+                self.assertEqual(answer.content[0].text, "src/pay.ts:1-1 calculateTax")
+                again = await client.call_tool("search_code", {"query": "Item57"})
+                self.assertEqual(again.content[0].text, "src/item57.ts:1-1 Item57")
                 self.assertFalse((repo / "DECISIONS.md").exists())

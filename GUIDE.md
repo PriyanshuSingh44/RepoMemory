@@ -103,8 +103,10 @@ Merge the generated table into the target's `.codex/config.toml` for that truste
 command = "C:/tools/repomemory-env/Scripts/python.exe"
 args = ["-I", "-m", "repomemory.mcp_server", "--repo", "C:/work/my app"]
 startup_timeout_sec = 30
-tool_timeout_sec = 180
+tool_timeout_sec = 600
 ```
+
+The development checkout allows 600 seconds per tool call because the first search can build a large index. Existing configurations keep their previous timeout. To build ahead of time, run `repomemory-index --repo "C:/work/my app"` using the same environment, backend and optional `--db` directory as the server. This keeps the initial build outside the client's time limit.
 
 Check the available MCP tools in a new session. The Codex CLI also supports `codex mcp list`. See the [Codex configuration guide](https://developers.openai.com/codex/mcp/).
 
@@ -183,6 +185,7 @@ If the agent reads the entire project first, give it a navigation rule in its pr
 | [mcp_server.py](src/repomemory/mcp_server.py) | Client configuration, tool discovery, permissions, result limits and compact output |
 | [tools.py](src/repomemory/tools.py) | Shared retrieval API, note persistence, human-readable formatting and Ollama tool definitions |
 | [indexer.py](src/repomemory/indexer.py) | File selection, syntax parsing, Markdown headings, history and change tracking |
+| [symbols.py](src/repomemory/symbols.py) | Tree-sitter declaration extraction for TypeScript and JavaScript in keyword mode |
 | [storage.py](src/repomemory/storage.py) | SQLite ownership and digest tables, FTS ranking and optional Chroma operations |
 | [agent.py](src/repomemory/agent.py) | Terminal questions, local evidence, optional model calls, token estimates and comparison |
 | [benchmark.py](benchmark.py), [tasks.json](tasks.json) | Experiment runner and project-specific prompts |
@@ -193,12 +196,18 @@ If the agent reads the entire project first, give it a navigation rule in its pr
 
 1. The first valid search per process runs an incremental refresh. RepoMemory walks the configured directory, filters candidates and reads recent Git messages when a local `.git` entry and Git are available. It does not clone or fetch repositories.
 2. Content digests are compared with the SQLite `sources` table. Unchanged sources keep their entries. Removed and changed sources lose old entries. A changed file is indexed again. A branch switch can also remove previously indexed commits.
-3. Python functions, methods, decorators, class sections and intervening statements retain original line numbers. Long blocks and other languages use 50-line windows with 10 lines shared between neighbors. Markdown headings outside fenced code blocks identify document sections.
-4. The keyword backend splits snake_case and camelCase. A query uses up to 32 distinct terms, drops common English filler where possible and considers matches on any remaining term. An exact symbol or a multiword method name in the question gets priority. [SQLite FTS5](https://www.sqlite.org/fts5.html) then ranks terms with BM25. Symbol, path and body weights are 10, 3 and 1. These are tunable heuristics. Stemming helps English variants. Rare identifiers and direct names are usually clearer than long questions.
+3. Python functions, methods, decorators, class sections and intervening statements retain original line numbers. Long blocks and other languages use 50-line windows with 10 lines shared between neighbors. In the development checkout, keyword indexing attaches TypeScript and JavaScript declarations to these windows using Tree-sitter, including JSX and TSX. This preserves references and partially parsed code. Markdown headings outside fenced code blocks identify document sections.
+4. The keyword backend splits snake_case and camelCase. Try a specific name like `AccountStore` or `AccountStore.updateBalance`. It looks for a matching declaration, then a phrase for identifier queries. For questions, it compares words in declarations, filenames and paths, with a preference for implementations over tests and declaration stubs. [SQLite FTS5](https://www.sqlite.org/fts5.html) supplies candidates using BM25. Broader text search can recover code without a matching symbol. These are heuristics. Check nearby definitions when names are ambiguous.
 5. The semantic backend encodes chunks and the query as vectors and ranks by cosine distance. The two backends are independent. A keyword score and a semantic score are on different scales.
-6. MCP searches select metadata. The Python detail API also returns bodies and scores. A search result is a lead. Check the lines against the current checkout.
+6. MCP code searches return locations. For descriptive questions with weak name matches, the development checkout can also check indexed words inside Python functions and methods. Try asking about an observable behavior, such as “Where are archived invoices copied to storage?” The Python detail API also returns bodies and scores. Check the lines against the current checkout.
 
 For the rationale and trade-offs see [the design record](DECISIONS.md).
+
+### When two packages declare the same name
+
+Start with the symbol, for example `ResourcePool`. Exact spelling gets priority, so `XML` can lead to a different declaration from `Xml`. For duplicate names, keyword search favors implementations near the project's main source tree. To narrow the results, include a directory name from the package you want, for example `Where is ResourcePool defined in the aurora plugin?`. For methods, try `ResourcePool.acquire`. Use `search_code` to see alternatives when the repository contains several plausible implementations. Path words are a ranking hint and do not restrict access to a directory.
+
+For English questions, describe the action and the object together, for example `Which component manages cloning repositories?`. Keyword search recognizes common word endings, adjacent words and some compound spellings. A capitalized project name can supply context without forcing a match on a class with that name. To look up a specific declaration, give its exact spelling. Unrelated synonyms can still miss.
 
 ## Other ways to use RepoMemory
 
@@ -213,6 +222,10 @@ repomemory --repo . --mode compare --no-ollama "Where is save_note?"
 ```
 
 `--force` rebuilds entries for the selected backend. An ordinary refresh checks hashes. The index summary reports scanned files, changed files, skipped files, added code chunks, document sections and commits. Zero added chunks on an unchanged project is normal.
+
+**Large projects in the development checkout after 0.2.1.** The server and CLI automatically use up to three local parser processes when at least 512 code files need keyword indexing. One writer saves the results in order. Existing caches work without a rebuild. To reduce CPU and memory use, run `repomemory-index --repo . --workers 1` or pass `--workers 1` when generating the MCP configuration. Values 2 through 4 set the process count for large builds. This option leaves the semantic backend and file-reading threads unchanged.
+
+Python callers default to serial parsing. To opt in, construct `RepoMemoryTools(path, workers=3)` inside a script guarded by `if __name__ == "__main__":`. Use the default in notebooks or interactive shells.
 
 `compare` is the CLI default. The human output includes excerpts. The baseline concatenates up to 120,000 characters from eligible files. Without Ollama it scans selected headers for keywords. Use `--mode repomemory` to skip the baseline.
 
@@ -281,13 +294,15 @@ After tightening exclusions refresh the index. If sensitive material was cached,
 | `No module named repomemory` | The generated command needs an installed package in a persistent environment. Reinstall there and regenerate the entry |
 | Wrong project | Check `--repo`, especially global settings. The editor must be looking at the same checkout |
 | Stale or missing locations | Run `index_repository` after edits. Check ignore rules, size, file type, backend and the target path. Try a specific symbol or raise `k` |
-| Startup or query timeout | Use the default keyword backend, pre-index large projects, and check the client timeout. Semantic mode may need a first model download |
+| Startup or query timeout | Pre-index large projects and check the client timeout. Sleep can inflate elapsed time. The [cold indexing diagnostic](benchmarks/README.md#cold-indexing-diagnostics) separates sleep on Windows. Semantic mode may need a first model download |
 | No FTS5 module | Use a Python distribution with SQLite FTS5 enabled. The optional semantic backend also works without FTS5 |
 | Cache belongs to another repository | Point `--db` at a fresh dedicated folder. This can occur after moving a checkout |
 | A note was saved but indexing failed | Inspect `DECISIONS.md` and rerun indexing. Do not append the same note again |
 | A client requires a URL | This release only provides a locally launched stdio server |
 
 ### Upgrading to 0.2.1
+
+**Development checkout after 0.2.1.** Run `uv sync --locked` or reinstall from the checkout to include both Tree-sitter dependencies. Restart the server. Its first refresh rebuilds the affected TypeScript and JavaScript keyword entries, even if the files were unchanged. Keep the existing cache. Regenerate the Codex entry to pick up the longer timeout.
 
 The distribution is now `repo-recall-mcp`. Install it in a new virtual environment to avoid collisions with older installations. If you installed the 0.2.0 wheel, the original `repomemory-mcp` command remains available as an alias. Regenerate client configurations that reference an old interpreter. The Python package, repository cache and Markdown files keep their existing names.
 
@@ -298,6 +313,8 @@ From the checkout, run `python -m pip install .` in your virtual environment or 
 Reinstall from the new source or wheel. Keyword search is now the default. For earlier vector behavior install the semantic extra and select `--backend semantic`. The old Chroma files and JSON manifest stay untouched. Version 0.2 builds `search.sqlite3` or `semantic.sqlite3` plus `vectors/` for the semantic backend. Regenerate your client entry. Add `--allow-notes` only where you want the fifth tool.
 
 ### Tests and benchmark
+
+The source checkout includes a [separate extension retrieval benchmark](benchmarks/README.md) with 30 English questions, verified declaration lines and an optional offline reranking experiment. It keeps the model out of the default installation.
 
 From an installed checkout run the following.
 

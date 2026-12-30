@@ -37,14 +37,15 @@ class CodingAgent:
         ollama_url: str = "http://localhost:11434",
         model: str = "qwen2.5-coder:7b-instruct",
         timeout: int = 45,
-        *, backend: str = "keyword", offline: bool = False
+        *, backend: str = "keyword", offline: bool = False, workers: Optional[int] = 1
     ):
         self.repo_path = os.path.abspath(repo_path)
         self.db_path = db_path
         self.ollama_url = ollama_url.rstrip("/")
         self.model = model
         self.timeout = timeout
-        self.tools = RepoMemoryTools(repo_path=self.repo_path, db_path=self.db_path, backend=backend)
+        self.tools = RepoMemoryTools(repo_path=self.repo_path, db_path=self.db_path, backend=backend,
+                                     workers=workers)
         self._is_ollama_online = False if offline else None
 
     def check_ollama(self) -> bool:
@@ -397,7 +398,8 @@ def main():
     parser.add_argument("--model", default="qwen2.5-coder:7b-instruct", help="Ollama model name")
     args = parser.parse_args()
 
-    agent = CodingAgent(repo_path=args.repo, db_path=args.db, model=args.model, backend=args.backend, offline=args.no_ollama)
+    agent = CodingAgent(repo_path=args.repo, db_path=args.db, model=args.model, backend=args.backend,
+                        offline=args.no_ollama, workers=args.workers)
     print(f"Ollama connected: {agent.check_ollama()}")
     print("Local token counts are estimates.")
 

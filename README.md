@@ -101,6 +101,8 @@ Keep the installation directory in place. The client starts the server itself. R
 
 The first search in each server process checks for changes. Refresh after edits during a session. Search accepts `k` from 1 to 20. Paths are relative to the configured project and lines are one-based and inclusive.
 
+**Development checkout after v0.2.1** adds TypeScript and JavaScript declaration lookup to keyword search. Try a class name or a qualified method like `AccountStore.updateBalance`. Run `uv sync --locked` after updating. Large projects can be indexed ahead of time with `repomemory-index --repo "/path/to/project"` using the same cache as the server.
+
 ## Local commands
 
 These examples assume an activated environment. You can also prefix commands with `uv run --locked` for the default install.

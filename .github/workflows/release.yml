@@ -52,7 +52,7 @@ jobs:
           repomemory-mcp --help
       - name: Assemble release bundle
         run: |
-          zip -q "dist/RepoMemory-$GITHUB_REF_NAME.zip" README.md GUIDE.md DECISIONS.md LICENSE server.json pyproject.toml uv.lock benchmark.py tasks.json test_*.py src/repomemory/*.py
+          zip -q "dist/RepoMemory-$GITHUB_REF_NAME.zip" README.md GUIDE.md DECISIONS.md LICENSE server.json pyproject.toml uv.lock benchmark.py tasks.json test_*.py src/repomemory/*.py benchmarks/README.md benchmarks/extensions.tsv benchmarks/*.py
           zip -qj "dist/RepoMemory-$GITHUB_REF_NAME.zip" dist/*.whl
           cp server.json dist/
           cd dist

@@ -3,24 +3,27 @@
 import argparse
 import json
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Optional
-
-from mcp.server.fastmcp import FastMCP
-from mcp.types import ToolAnnotations
-from pydantic import Field
+from typing import TYPE_CHECKING, Annotated, Optional
 
 from .indexer import add_index_arguments
 from .tools import RepoMemoryTools
 
-
-Limit = Annotated[int, Field(ge=1, le=20)]
-Query = Annotated[str, Field(min_length=1, max_length=2000)]
+if TYPE_CHECKING:
+    from mcp.server.fastmcp import FastMCP
 
 
 def create_server(repo_path: str, db_path: Optional[str] = None, *,
-                  backend="keyword", allow_notes=False) -> FastMCP:
-    memory = RepoMemoryTools(repo_path, db_path, backend=backend)
+                  backend="keyword", allow_notes=False, workers=1) -> "FastMCP":
+    # Spawned parsers import the main module but never need the server SDK.
+    from mcp.server.fastmcp import FastMCP
+    from mcp.types import ToolAnnotations
+    from pydantic import Field
+
+    Limit = Annotated[int, Field(ge=1, le=20)]
+    Query = Annotated[str, Field(min_length=1, max_length=2000)]
+    memory = RepoMemoryTools(repo_path, db_path, backend=backend, workers=workers)
     server = FastMCP(
         "RepoMemory",
         instructions="Locate code with ask_repository, then read the indicated lines in the project. "
@@ -85,6 +88,8 @@ def client_config(args):
     argv = ["-I", "-m", "repomemory.mcp_server", "--repo", str(Path(args.repo).resolve())]
     if args.db:
         argv.extend(["--db", str(Path(args.db).absolute())])
+    if args.workers is not None:
+        argv.extend(["--workers", str(args.workers)])
     if args.backend != "keyword":
         argv.extend(["--backend", args.backend])
     if args.allow_notes:
@@ -95,13 +100,35 @@ def client_config(args):
             f"command = {json.dumps(command, ensure_ascii=False)}",
             f"args = {json.dumps(argv, ensure_ascii=False)}",
             "startup_timeout_sec = 120" if args.backend == "semantic" else "startup_timeout_sec = 30",
-            "tool_timeout_sec = 180",
+            "tool_timeout_sec = 600",
         ])
     config = {"command": command, "args": argv}
     if args.print_config == "vscode":
         config["type"] = "stdio"
         return json.dumps({"servers": {"repomemory": config}}, indent=2)
     return json.dumps({"mcpServers": {"repomemory": config}}, indent=2)
+
+
+@contextmanager
+def _worker_input():
+    """Keep the MCP pipe open in Python while new Windows processes see NUL."""
+    import ctypes
+    import msvcrt
+    import os
+
+    # Windows Python startup can block on a pipe with a pending MCP read.
+    std_input_handle = -10
+    set_handle = ctypes.windll.kernel32.SetStdHandle
+    set_handle.argtypes = [ctypes.c_ulong, ctypes.c_void_p]
+    original = msvcrt.get_osfhandle(sys.stdin.fileno())
+    with open(os.devnull, "rb") as empty:
+        if not set_handle(std_input_handle, msvcrt.get_osfhandle(empty.fileno())):
+            raise ctypes.WinError()
+        try:
+            yield
+        finally:
+            # The SDK may have closed the stream on client disconnect.
+            set_handle(std_input_handle, None if sys.stdin.closed else original)
 
 
 def main():
@@ -116,12 +143,17 @@ def main():
     if args.print_config:
         print(client_config(args))
         return
-    server = create_server(args.repo, args.db, backend=args.backend, allow_notes=args.allow_notes)
+    server = create_server(args.repo, args.db, backend=args.backend, allow_notes=args.allow_notes,
+                           workers=args.workers)
     if sys.platform == "win32" and args.backend == "semantic":
         # Initialize native libraries before MCP starts its Windows stdin reader.
         from .storage import import_semantic
         import_semantic()
-    server.run(transport="stdio")
+    if sys.platform == "win32" and args.backend == "keyword" and args.workers != 1:
+        with _worker_input():
+            server.run(transport="stdio")
+    else:
+        server.run(transport="stdio")
 
 
 if __name__ == "__main__":
