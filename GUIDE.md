@@ -185,7 +185,7 @@ If the agent reads the entire project first, give it a navigation rule in its pr
 | [mcp_server.py](src/repomemory/mcp_server.py) | Client configuration, tool discovery, permissions, result limits and compact output |
 | [tools.py](src/repomemory/tools.py) | Shared retrieval API, note persistence, human-readable formatting and Ollama tool definitions |
 | [indexer.py](src/repomemory/indexer.py) | File selection, syntax parsing, Markdown headings, history and change tracking |
-| [symbols.py](src/repomemory/symbols.py) | Tree-sitter declaration extraction for TypeScript and JavaScript in keyword mode |
+| [symbols.py](src/repomemory/symbols.py) | Tree-sitter declarations and function body ranges for TypeScript and JavaScript in keyword mode |
 | [storage.py](src/repomemory/storage.py) | SQLite ownership and digest tables, FTS ranking and optional Chroma operations |
 | [agent.py](src/repomemory/agent.py) | Terminal questions, local evidence, optional model calls, token estimates and comparison |
 | [benchmark.py](benchmark.py), [tasks.json](tasks.json) | Experiment runner and project-specific prompts |
@@ -199,7 +199,7 @@ If the agent reads the entire project first, give it a navigation rule in its pr
 3. Python functions, methods, decorators, class sections and intervening statements retain original line numbers. Long blocks and other languages use 50-line windows with 10 lines shared between neighbors. In the development checkout, keyword indexing attaches TypeScript and JavaScript declarations to these windows using Tree-sitter, including JSX and TSX. This preserves references and partially parsed code. Markdown headings outside fenced code blocks identify document sections.
 4. The keyword backend splits snake_case and camelCase. Try a specific name like `AccountStore` or `AccountStore.updateBalance`. It looks for a matching declaration, then a phrase for identifier queries. For questions, it compares words in declarations, filenames and paths, with a preference for implementations over tests and declaration stubs. [SQLite FTS5](https://www.sqlite.org/fts5.html) supplies candidates using BM25. Broader text search can recover code without a matching symbol. These are heuristics. Check nearby definitions when names are ambiguous.
 5. The semantic backend encodes chunks and the query as vectors and ranks by cosine distance. The two backends are independent. A keyword score and a semantic score are on different scales.
-6. MCP code searches return locations. For descriptive questions with weak name matches, the development checkout can also check indexed words inside Python functions and methods. Try asking about an observable behavior, such as “Where are archived invoices copied to storage?” The Python detail API also returns bodies and scores. Check the lines against the current checkout.
+6. MCP code searches return locations. For descriptive questions with weak name matches, the development checkout can also check words inside Python, JavaScript and TypeScript functions and methods. Try asking “Where are archived invoices copied to storage?” The returned lines can point into the middle of a long method. Ask again with the exact method name to locate its declaration. The Python detail API also returns bodies and scores. Check the lines against the current checkout.
 
 For the rationale and trade-offs see [the design record](DECISIONS.md).
 
@@ -208,6 +208,14 @@ For the rationale and trade-offs see [the design record](DECISIONS.md).
 Start with the symbol, for example `ResourcePool`. Exact spelling gets priority, so `XML` can lead to a different declaration from `Xml`. For duplicate names, keyword search favors implementations near the project's main source tree. To narrow the results, include a directory name from the package you want, for example `Where is ResourcePool defined in the aurora plugin?`. For methods, try `ResourcePool.acquire`. Use `search_code` to see alternatives when the repository contains several plausible implementations. Path words are a ranking hint and do not restrict access to a directory.
 
 For English questions, describe the action and the object together, for example `Which component manages cloning repositories?`. Keyword search recognizes common word endings, adjacent words and some compound spellings. A capitalized project name can supply context without forcing a match on a class with that name. To look up a specific declaration, give its exact spelling. Unrelated synonyms can still miss.
+
+### Recovering from an incorrect location
+
+Start with `ask_repository` and check the suggested lines. If you already know a distinctive error message, option or string literal, search for it directly. If several implementations seem plausible, use `search_code` and add a detail such as the component name. Skip ranges you have already read.
+
+For large JavaScript and TypeScript projects, describe both the feature and the action. For example, ask `Where is the timer scheduled for delayed editor auto save?`. If the words occur in thousands of places, RepoMemory can check function bodies near likely declarations. A result may point to a later part of a method. Use the exact symbol if you need its declaration.
+
+In the [mixed-language benchmark](benchmarks/README.md#mixed-language-recovery), opening three suggestions after a miss cost more tokens overall than switching straight to a targeted text search. The benchmark supplied the text search with a known source literal, which you may have to discover first.
 
 ## Other ways to use RepoMemory
 
@@ -223,7 +231,7 @@ repomemory --repo . --mode compare --no-ollama "Where is save_note?"
 
 `--force` rebuilds entries for the selected backend. An ordinary refresh checks hashes. The index summary reports scanned files, changed files, skipped files, added code chunks, document sections and commits. Zero added chunks on an unchanged project is normal.
 
-**Large projects in the development checkout after 0.2.1.** The server and CLI automatically use up to three local parser processes when at least 512 code files need keyword indexing. One writer saves the results in order. Existing caches work without a rebuild. To reduce CPU and memory use, run `repomemory-index --repo . --workers 1` or pass `--workers 1` when generating the MCP configuration. Values 2 through 4 set the process count for large builds. This option leaves the semantic backend and file-reading threads unchanged.
+**Large projects in the development checkout after 0.2.1.** The server and CLI automatically use up to three local parser processes when at least 512 code files need keyword indexing. One writer saves the results in order. The first refresh updates older JS and TS keyword records to include function ranges. To reduce CPU and memory use, run `repomemory-index --repo . --workers 1` or pass `--workers 1` when generating the MCP configuration. Values 2 through 4 set the process count for large builds. This option leaves the semantic backend and file-reading threads unchanged.
 
 Python callers default to serial parsing. To opt in, construct `RepoMemoryTools(path, workers=3)` inside a script guarded by `if __name__ == "__main__":`. Use the default in notebooks or interactive shells.
 
@@ -284,6 +292,19 @@ generated/
 ```
 
 After tightening exclusions refresh the index. If sensitive material was cached, stop all clients and retire the old dedicated cache according to your organization's data handling rules. Index updates do not guarantee secure erasure of previous data.
+
+### Freeing disk space
+
+Close the RepoMemory server and any indexer using this project. For the default keyword backend, the generated database is `.repomemory_db/search.sqlite3` inside the directory passed to `--repo`. If you set `--db`, look in that cache directory instead. Check the path first, especially if the Git checkout is nested inside another folder.
+
+In PowerShell, from the configured project directory, check the file size and remove just the keyword index. PowerShell asks for confirmation.
+
+```powershell
+Get-Item -LiteralPath '.\.repomemory_db\search.sqlite3' | Select-Object FullName, Length
+Remove-Item -LiteralPath '.\.repomemory_db\search.sqlite3' -Confirm
+```
+
+This leaves source files, Markdown notes and semantic indexes in place. A new indexing run or the next search rebuilds the database. To keep the space free, disable the client entry for that project or configure a different cache location.
 
 ## Troubleshooting
 

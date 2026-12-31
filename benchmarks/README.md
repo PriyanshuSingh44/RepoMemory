@@ -37,6 +37,37 @@ The 16 development questions and 8 originally reserved questions now serve as re
 - `first` and `top3` use separate calls. `rank` is one-based within a 20-result search, or zero for a miss. `consistent` checks the smaller calls against prefixes of the larger call.
 - `ms` times only the in-process top-20 call after smaller requests. This small Python benchmark does not measure end-to-end server latency or token savings.
 
+## JavaScript behavior questions
+
+Use a local copy of the npm 11.12.1 package containing `package.json` and `lib/`. The benchmark reads JavaScript files as text and builds a temporary keyword index. Each run needs a new output filename.
+
+```sh
+python benchmarks/npm_behavior.py "/path/to/npm" npm-dev.json
+python benchmarks/npm_behavior.py "/path/to/npm" npm-reserved.json --reserved
+```
+
+The first command scores 12 questions and the second scores six originally reserved questions. Both sets are now regression cases. A hit requires the expected path, symbol and a range containing the implementation line. The declaration can be outside that window. The benchmark compares direct top-one and top-three results with the first entries of a 20-result search. Check the source and task hashes before comparing runs. The npm source hash uses normalized file contents so index version changes alone do not change it.
+
+## Mixed-language recovery
+
+Use a local node-gyp 12.2.0 package that includes `lib/` and `gyp/`. Install the project and `tiktoken==0.12.0` in the benchmark environment. The first tokenizer load may download encoding data. Run from the checkout with fresh output paths.
+
+```shell
+python benchmarks/recovery.py "/path/to/node-gyp" recovery-dev.json
+python benchmarks/recovery.py "/path/to/node-gyp" recovery-reserved.json --reserved
+```
+
+Use `--server-python` to select another environment with RepoMemory installed. Compare the `corpus` and `tasks` hashes between versions for each split. Keep the eight reserved questions separate from the 16 development questions.
+
+The harness collects real MCP replies over stdio and counts output with `o200k_base`. A hit requires the right file and a range containing the chosen implementation line. The simulation reads each distinct wrong range in full once, even when ranges partially overlap. It assumes immediate recognition of a hit. Every route pays for the same final context of up to ten lines on either side of the target.
+
+- **Single** starts with `ask_repository` and switches to text search on a miss.
+- **Retry** adds a three-result `search_code` request with the same question after a miss, then uses text search if needed.
+- **Direct** starts with three results and uses text search on a miss.
+- **Text** starts with a literal chosen from the source before the run. It counts the first ten case-insensitive matching lines in sorted file order over the indexed code. If those miss, it adds the exact target line as an idealized refinement.
+
+This gives text search a head start. The totals estimate tool output and simulated reads, excluding model reasoning, input prompts and billing overhead.
+
 ## Cold indexing diagnostics
 
 Use the project's Python environment to time fresh keyword indexes. Choose a new output file. No tokenizer or model is needed.

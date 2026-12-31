@@ -52,9 +52,27 @@ The keyword ranker compares common word forms on both sides of a query. This all
 
 ### Evidence inside a function
 
-A short method name such as `send` gives little indication that it measures elapsed time. For descriptive questions with weak name matches, search the existing normalized implementation words using an [FTS5 column filter](https://sqlite.org/fts5.html#fts5_column_filters). Skip this step for explicit names. Limit it to 3–10 question terms and skip ranking if more than 2,000 windows match. Inspect up to 12 ranked code windows and at most 4,096 normalized characters per window. These limits bound the extra work and can miss large or very common matches.
+A short method name such as `send` gives little indication that it measures elapsed time. For descriptive questions with weak name matches, search the existing normalized implementation words using an [FTS5 column filter](https://sqlite.org/fts5.html#fts5_column_filters). Skip this step for explicit names. Require at least three terms after removing common words and 2–10 keywords after removing generic terms such as `function`. Skip ranking if more than 2,000 windows match. Inspect up to 12 ranked code windows and at most 4,096 normalized characters per window. These limits bound the extra work and can miss large or very common matches.
 
-Require evidence for at least two question words. Promote a result only if the leading qualifying window belongs to a specific function or method. Python AST chunks provide this association. TypeScript and JavaScript windows can contain several declarations, so the extra words could belong to a neighbor. A trial promoting those declarations lost two correct first choices on the extension benchmark. The conservative rule leaves them alone. The client still receives only compact locations from MCP code searches.
+For a short request like `Filter current version`, a class matching one word can score well because its filename also matches. When the leading score is at most 12 and the name misses some keywords, allow a function body to compete even if the original weak-match check would skip it. On this additional path, the body must match at least two keywords, cover all but at most one and cover more keywords than the leading name. A broader rule hurt first choices on Requests and npm.
+
+Require evidence for at least two question words. Python AST chunks already identify their enclosing function or method. A TypeScript or JavaScript window can contain several declarations, or only the middle of a long method. Treating the whole window as a single function lost two correct first choices in the extension benchmark.
+
+### Broad behavior questions in large repositories
+
+In a VS Code audit, all three behavior questions that reached global body ranking hit the 2,000-window limit. For questions about actions with 4–12 keywords and at least two keywords missing from the leading name, try a bounded local search when the global match is too broad. English phrasing is a heuristic. Explicit symbol and definition requests keep the declaration route.
+
+The index writer inserts each file's windows together. Use the strongest declaration in each of up to 16 JavaScript or TypeScript files as a starting point. Inspect at most 24 neighboring row IDs in either direction and check the stored source on every row. A gap or a distant function can cause a miss. This reuses the current cache and avoids an additional index over file paths.
+
+Rank up to 48 windows by distinct keyword coverage and check named function bodies separately. Three terms must match across the function name and body, with some evidence inside the body. Prefer method names and adjacent words, and promote at most two distinct functions. Clip unrelated lines around the chosen body with two lines of context on either side where available. Byte offsets and conservative trimming preserve the matching lines even with Unicode or stripped blank lines.
+
+### Function boundaries and cache compatibility
+
+For JS and TS keyword searches, record [Tree-sitter byte ranges](https://tree-sitter.github.io/tree-sitter/using-parsers/2-basic-parsing.html) for named function bodies, including class methods and variable-bound arrows. Clip the ranges to each stored window after trimming whitespace. A weak question can then check the first 4,096 source characters of the leading qualifying window locally. Count nested named bodies separately and leave ties unresolved. Skip windows with over 64 bodies. The original weak-match check preserves a leading declaration whose name already matches two relevant words. Comments and strings inside a body can contribute evidence, so callers still need to verify the result.
+
+The extra metadata increases cache size. The `symbols-v2` digest refreshes JS and TS entries once. It leaves the table schema, semantic entries and MCP result format unchanged. A result can show the function's name and a later implementation window without repeating its declaration.
+
+On Windows, refreshes with at least 1,000 existing sources use eight reader threads in batches of 64. In six alternating VS Code refreshes, median elapsed time fell from 29.80 to 27.91 seconds. The larger queue can hold more source text in memory. Fresh builds and changed-file parsing retain the smaller queue. All existing sources still pass through content hashing, so matching file sizes or timestamps cannot hide edits.
 
 An offline experiment reranked up to 20 keyword results using MiniLM on the symbol and path. Across the ten reserved extension questions, the final keyword and hybrid rankers both reached five first-place hits and seven top-three hits. Since reranking added latency, it remains an experiment. The separate semantic backend remains optional. These observations cover only this small sample and this particular blend.
 

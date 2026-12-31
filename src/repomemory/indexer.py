@@ -356,7 +356,7 @@ class RepoIndexer:
             # Group invalidations for one database scan without retaining all file bodies.
             existing = [] if force else [s for s in sources if s in old]
             unchanged = set()
-            for source, content in self._read_sources(existing, sources):
+            for source, content in self._read_sources(existing, sources, refresh=True):
                 path = sources[source][0]
                 if content is None or old[source] != self.digest(path, content):
                     continue
@@ -437,7 +437,7 @@ class RepoIndexer:
                     pool = rows = None
                 yield key, content, rows
 
-    def _read_sources(self, keys, sources):
+    def _read_sources(self, keys, sources, *, refresh=False):
         """Overlap file reads only. Preserve source order and bound queued bodies."""
         def read(key):
             path, entry = sources[key]
@@ -446,9 +446,13 @@ class RepoIndexer:
         if len(keys) < 64:
             yield from map(read, keys)
             return
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            for start in range(0, len(keys), 16):
-                yield from pool.map(read, keys[start:start + 16])
+        # Large Windows refreshes spend most of their time waiting for reads.
+        # Keep the smaller queue when parsers also hold copies of source text.
+        large_refresh = refresh and os.name == "nt" and len(keys) >= 1000
+        readers, batch = (8, 64) if large_refresh else (4, 16)
+        with ThreadPoolExecutor(max_workers=readers) as pool:
+            for start in range(0, len(keys), batch):
+                yield from pool.map(read, keys[start:start + batch])
 
     def _read_indexable(self, path):
         try:
@@ -462,7 +466,7 @@ class RepoIndexer:
         digest = compute_sha256(content)
         # Refresh pre-declaration keyword caches without rebuilding unrelated files.
         if self.backend == "keyword" and path and path.lower().endswith(symbols.SUFFIXES):
-            return "symbols-v1:" + digest
+            return "symbols-v2:" + digest
         return digest
 
     def read_file(self, relative):

@@ -10,10 +10,35 @@ from unittest.mock import patch
 
 from benchmark import evaluate_correctness
 from benchmarks.index_timing import elapsed, profile
+from benchmarks.recovery import score as recovery_score
 from repomemory.agent import CodingAgent
 from repomemory.indexer import compute_sha256
-from repomemory.storage import implementation_match, words
+from repomemory.storage import body_owner, implementation_match, words
 from repomemory.tools import RepoMemoryTools
+
+
+class RecoveryTest(unittest.TestCase):
+    def test_retry_counts_duplicate_location_once_and_both_replies(self):
+        files = {"app.py": ["start", "needle", "end"], "wrong.py": ["unrelated"]}
+        one = "wrong.py:1-1 example"
+        three = one + "\napp.py:1-3 target"
+        row = recovery_score(("app.py", 2, "needle", "question"), one, three, files, len)
+        self.assertEqual(row["verify"], len("start\nneedle\nend"))
+        self.assertEqual(row["retry"]["reply"], len(one) + len(three))
+        self.assertEqual(row["retry"]["wrong"], len("unrelated"))
+        self.assertEqual(row["retry"]["fallback"], 0)
+        self.assertEqual(row["single"]["fallback"] + row["verify"], row["text"])
+        self.assertEqual(row["retry"]["total"], len(one) + row["direct"]["total"])
+
+    def test_text_refinement_and_first_hit_skip(self):
+        files = {"a.py": ["needle"] * 12}
+        row = recovery_score(("a.py", 12, "needle", "question"), "a.py:12-12", "No matching code.",
+                             files, len)
+        self.assertFalse(row["text_hit"])
+        self.assertEqual(row["retry"], row["single"])
+        self.assertEqual(row["direct"]["total"], row["text"] + len("No matching code."))
+        expected = "\n".join(f"a.py:{n}:needle" for n in range(1, 11))
+        self.assertEqual(row["text"], len(expected) + len("a.py:12:needle") + row["verify"])
 
 
 class TimingTest(unittest.TestCase):
@@ -296,6 +321,23 @@ class IndexTest(unittest.TestCase):
         with self.memory.store.connect() as db:
             self.assertIsNone(implementation_match(db, ["storage", "copied", "archived"]))
 
+    def test_short_behavior_question_beats_one_word_class_match(self):
+        self.write("version.py", "class Version: pass")
+        self.write("list.js", "function list(items) { return items.filter(x => x !== 'current'); }")
+        for k in (1, 3, 20):
+            hit = self.memory.search_locations("Filter current version", k)[0]
+            self.assertEqual(hit["symbol_name"], "list")
+        self.assertEqual(self.memory.search_locations("Version", 1)[0]["symbol_name"], "Version")
+
+    def test_short_question_requires_cooccurrence_in_one_body(self):
+        self.write("version.py", "class Version: pass")
+        self.write("list.js", "function one() { filter(); } function two() { current(); }")
+        hit = self.memory.search_locations("Filter current version", 1)[0]
+        self.assertEqual(hit["symbol_name"], "Version")
+        with patch("repomemory.storage.implementation_match") as fallback:
+            self.memory.search_locations("current version", 1)
+            fallback.assert_not_called()
+
     def test_behavior_budget_skips_broad_terms_and_unowned_windows(self):
         self.write("src.ts", "function sample() {}\nconst x = storage.copy(archivedInvoices)")
         self.memory.index_repo()
@@ -305,6 +347,42 @@ class IndexTest(unittest.TestCase):
             meta = dict(symbol_name="run", file_path="src.py", chunk_type="function")
             self.memory.store.add(db, "code:file:src.py", "code", [(meta, "archived invoices storage")] * 2001)
             self.assertIsNone(implementation_match(db, terms))
+
+    def test_broad_action_finds_later_body_and_limits_the_read(self):
+        source = ("class ShipmentQueue {\n" + "  // padding\n" * 56 +
+                  "  run() {\n    cache.store(archivedParcels);\n  }\n" +
+                  "  // unrelated\n" * 36 + "}\n")
+        self.write("queue.ts", source)
+        self.memory.index_repo()
+        with self.memory.store.connect() as db:
+            noise = dict(symbol_name="", file_path="noise.txt", chunk_type="lines", start_line=1, end_line=1)
+            self.memory.store.add(db, "code:file:noise.txt", "code", [(noise, "cache")] * 2001)
+        question = "Where does the shipment queue store archived parcels in cache?"
+        answer = self.memory.search_locations(question, 1)
+        hit = answer[0]
+        self.assertEqual(hit["symbol_name"], "ShipmentQueue.run")
+        self.assertLessEqual(hit["start_line"], 59)
+        self.assertGreaterEqual(hit["end_line"], 59)
+        self.assertLess(hit["end_line"] - hit["start_line"], 12)
+        self.assertTrue({"bodies", "declarations", "text"}.isdisjoint(hit))
+        self.assertEqual(answer, self.memory.search_locations(question, 20)[:1])
+        detail = self.memory.search_code(question, 1)[0]
+        expected = source.splitlines()[hit["start_line"] - 1:hit["end_line"]]
+        self.assertEqual(detail["text"].strip(), "\n".join(expected).strip())
+        with patch("repomemory.storage.nearby_implementations") as fallback:
+            for query in ("ShipmentQueue", "Where is the shipment queue class defined?"):
+                self.assertEqual(self.memory.search_locations(query, 1)[0]["start_line"], 1)
+            fallback.assert_not_called()
+
+    def test_broad_action_does_not_borrow_adjacent_files_or_nested_words(self):
+        self.write("a.ts", "class ShipmentQueue {} function worker() { function f(){cache();} store(parcels); }")
+        self.write("b.ts", "function unrelated(){ cache.store(archivedParcels); }")
+        self.write("tests/queue.ts", "function shipmentQueue(){ cache.store(archivedParcels); }")
+        question = "Where does the shipment queue store archived parcels in cache?"
+        with patch("repomemory.storage.too_broad", return_value=True):
+            hit = self.memory.search_locations(question, 1)[0]
+        self.assertEqual(hit["file_path"], "a.ts")
+        self.assertEqual(hit["symbol_name"], "ShipmentQueue")
 
     def test_bulk_reads_preserve_order_refresh_and_exclusions(self):
         for n in range(67):
@@ -324,6 +402,21 @@ class IndexTest(unittest.TestCase):
         self.assertTrue(self.memory.search_locations("Renamed", 1))
         for name in ("Service15", "Service16"):
             self.assertFalse(self.memory.search_locations(name, 1))
+
+    def test_large_refresh_keeps_order_and_detects_same_size_edits(self):
+        path = self.write("module.ts", "class Before {}")
+        self.memory.index_repo()
+        timestamp = path.stat().st_mtime_ns
+        path.write_text("class Latest {}", encoding="utf8")
+        os.utime(path, ns=(timestamp, timestamp))
+        sources = {f"key{i}": (None, ({}, str(i))) for i in range(1024)}
+        sources["key513"] = ("module.ts", None)
+        records = list(self.memory._read_sources(list(sources), sources, refresh=True))
+        self.assertEqual([k for k, _ in records], list(sources))
+        self.assertEqual(records[513][1], "class Latest {}")
+        self.assertEqual(self.memory.index_repo()["files_indexed"], 1)
+        self.assertFalse(self.memory.search_locations("Before", 1))
+        self.assertEqual(self.memory.search_locations("Latest", 1)[0]["symbol_name"], "Latest")
 
     def test_parallel_index_matches_serial_and_refreshes(self):
         for n in range(36):
@@ -392,6 +485,64 @@ class IndexTest(unittest.TestCase):
             self.assertEqual((hit["symbol_name"], hit["chunk_type"]), (name, kind))
         self.assertIn("brokenSyntax", self.memory.search_code("brokenSyntax", 1)[0]["text"])
         self.assertEqual(self.memory.search_locations("???", 1), [])
+
+    def test_implementation_in_later_method_window_with_python_neighbor(self):
+        self.write("other.py", "class Invoice: pass")
+        self.write("worker.ts", "class Worker {\n  run() {\n" + "    // wait\n" * 54 +
+                   "    storage.copy(archivedInvoices);\n  }\n  invoice() {}\n}")
+        question = "Where are archived invoices copied to storage?"
+        result = self.memory.search_locations(question, 1)[0]
+        self.assertEqual((result["file_path"], result["symbol_name"]), ("worker.ts", "Worker.run"))
+        self.assertLessEqual(result["start_line"], 57)
+        self.assertGreaterEqual(result["end_line"], 57)
+        self.assertEqual(result["chunk_type"], "method")
+        self.assertEqual(result, self.memory.search_locations(question, 20)[0])
+        self.assertIn("archivedInvoices", self.memory.search_code(question, 1)[0]["text"])
+        for query in ("Worker.invoice", "Worker.run", "Invoice", question):
+            for hit in self.memory.search_locations(query, 3):
+                self.assertTrue({"bodies", "declarations", "text"}.isdisjoint(hit))
+        self.assertEqual(self.memory.search_locations("Worker.invoice", 1)[0]["symbol_name"],
+                         "Worker.invoice")
+
+    def test_neighboring_and_nested_bodies_with_multibyte_offsets(self):
+        for path in ("worker.js", "worker.tsx", "worker.mts"):
+            with self.subTest(path=path):
+                code = ("\n  const label = '東京 🍏'; const first = () => print(invoice); "
+                        "function outer() { function inner() { cache.store(parcel); } flush(); }")
+                (meta, body), = self.memory.entries(path, code)
+                spans = meta["bodies"]
+                self.assertEqual(body_owner(spans, body, ["cache", "parcel"]), ("inner", "function"))
+                self.assertEqual(body_owner(spans, body, ["print", "invoice"]), ("first", "function"))
+                self.assertIsNone(body_owner(spans, body, ["invoice", "parcel"]))
+                self.assertIsNone(body_owner(spans, body, ["flush", "parcel"]))
+                self.assertIsNone(body_owner(spans, body, ["invoice", "print", "parcel", "cache"]))
+
+    def test_overlapping_windows_and_dense_files(self):
+        code = "const handle = () => {\n" + "\n" * 42 + "  rotate(logFiles);\n" + "\n" * 20 + "}"
+        entries = self.memory.entries("runner.jsx", code)
+        self.assertEqual(len(entries), 2)
+        for meta, body in entries:
+            self.assertEqual(body_owner(meta["bodies"], body, ["rotate", "files"]), ("handle", "function"))
+        dense = " ".join(f"function f{i}() {{ use(data); }}" for i in range(80))
+        (meta, _), = self.memory.entries("dense.js", dense)
+        self.assertFalse(meta.get("bodies"))
+        self.assertEqual(len(meta["declarations"]), 80)
+        self.assertNotIn("bodies", self.memory.entries("runner.jsx", code, declarations=False)[0][0])
+
+    def test_upgrade_declaration_only_digest(self):
+        path = self.write("a.js", "function run() { store(archivedInvoices); }")
+        self.write("b.py", "class Invoice: pass")
+        self.memory.index_repo()
+        with self.memory.store.connect() as db:
+            db.execute("UPDATE sources SET digest=? WHERE source='code:file:a.js'",
+                       ("symbols-v1:" + compute_sha256(path.read_text()),))
+        reopened = RepoMemoryTools(self.repo)
+        stats = reopened.index_repo()
+        self.assertEqual((stats["files_indexed"], stats["files_skipped"]), (1, 1))
+        self.assertEqual(reopened.index_repo()["files_skipped"], 2)
+        with reopened.store.connect() as db:
+            matched = implementation_match(db, ["archived", "invoices", "stored"])
+            self.assertEqual(matched[1]["symbol_name"], "run")
 
     def test_keyword_cache_upgrade_and_incremental_edits(self):
         content = "class OldAccount {}"

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+from collections import Counter
 from contextlib import closing, contextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -85,6 +86,7 @@ TEST_TERMS = {"test", "tests", "spec", "mock", "fixture"}
 
 def candidate(meta, query, terms, explicit, spelling, compounds=(), literal_terms=None):
     """Choose the best declaration in a window. A usage alone has no symbol."""
+    meta.pop("bodies", None)
     path = meta["file_path"].lower()
     base = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     penalty = 0 if terms & TEST_TERMS else 5 * bool(TEST_PATH.search(path))
@@ -149,11 +151,162 @@ def candidate(meta, query, terms, explicit, spelling, compounds=(), literal_term
     return best
 
 
-def implementation_match(db, terms):
+def function_parts(spans, text):
+    """Assign nested text only to its inner owner, preserving UTF-8 offsets."""
+    data = bytearray(text.encode("utf8"))
+    # Tree-sitter emits parents before their nested declarations.
+    for start, end, name, kind in reversed(spans):
+        part = data[start:end]
+        data[start:end] = b" " * len(part)
+        if part:
+            yield name, kind, start, end, words(part.decode("utf8"))
+
+
+def body_owner(spans, text, terms, *, minimum=2):
+    """Count evidence within each function, leaving ties unresolved."""
+    best = minimum - 1
+    owner = None
+    for name, kind, _, _, part in function_parts(spans, text):
+        tokens = set(part)
+        score = sum(not word_forms(t).isdisjoint(tokens) for t in terms)
+        if score > best:
+            best, owner = score, (name, kind)
+        elif score == best:
+            owner = None
+    return owner
+
+
+def focus_lines(meta, text, start, end):
+    """Drop whole lines outside a body, keeping two lines of context on each side."""
+    data = text.encode("utf8")
+    # Count inward from either end, so blank lines stripped by the indexer
+    # can only widen the reported range. Never trim past truncated text.
+    left = max(0, data.count(b"\n", 0, start) - 2)
+    right = max(0, data.count(b"\n", end) - 2) if len(text) < 4096 else 0
+    meta["start_line"] += left
+    meta["end_line"] -= right
+    return left, right
+
+
+def nearby_implementations(db, results, keywords):
+    """Search around declaration hits when global body ranking would be too broad."""
+    from .symbols import SUFFIXES
+
+    terms = [w for w in keywords if w not in {"after", "before", "its", "if", "then"}]
+    forms = [word_forms(t) for t in terms]
+
+    def coverage(tokens):
+        values = set(tokens)
+        return sum(not f.isdisjoint(values) for f in forms)
+
+    # The writer inserts a file's windows together. Row distance is a heuristic
+    # only. Always check source identity, even for consecutive rowids.
+    seen = set()
+    windows = Counter()
+    for rowid in sorted(results, key=lambda i: results[i][:2], reverse=True):
+        path = results[rowid][2]["file_path"]
+        if path in seen or not path.lower().endswith(SUFFIXES):
+            continue
+        if TEST_PATH.search(path.lower()) and TEST_TERMS.isdisjoint(terms):
+            continue
+        seen.add(path)
+        rows = db.execute("""
+            SELECT rowid, substr(terms, 1, 4096) FROM chunks
+            WHERE rowid BETWEEN ? AND ? AND source = ?
+        """, (rowid - 24, rowid + 24, "code:file:" + path))
+        for index, text in rows:
+            count = coverage(text.split())
+            if count >= 2:
+                windows[index] = count
+        if len(seen) == 16:
+            break
+
+    ranked = []
+    for rowid, count in windows.most_common(48):
+        data, text = db.execute("SELECT metadata, substr(body, 1, 4096) FROM chunks WHERE rowid=?",
+                                (rowid,)).fetchone()
+        meta = json.loads(data)
+        spans = meta.pop("bodies", None)
+        if not spans:
+            continue
+        path = meta["file_path"]
+        root, depth = source_distance(path.lower())
+        context = coverage(words(path)) + count - 2 * root - 0.3 * depth
+        for name, kind, start, end, part in function_parts(spans, text):
+            full = words(name)
+            leaf = coverage(words(name.split(".")[-1]))
+            body = coverage(part)
+            matched = coverage(full + part)
+            if matched < 3 or not body:
+                continue
+            phrase = " " + " ".join(full + part) + " "
+            pairs = sum(f" {a} {b} " in phrase for a, b in zip(terms, terms[1:]))
+            # Prefer distinct concepts in one function. A matching verb in
+            # the method name is stronger evidence than a word in the path.
+            score = 3 * matched + 2 * leaf + body + pairs + context
+            ranked.append((score, rowid, name, kind, meta, text, start, end))
+
+    # Overlapping windows of a single long method should not fill the list.
+    chosen = {}
+    owners = set()
+    for score, rowid, name, kind, meta, text, start, end in sorted(ranked, key=lambda item: item[0], reverse=True):
+        owner = (meta["file_path"], name)
+        if rowid in chosen or owner in owners:
+            continue
+        owners.add(owner)
+        meta.pop("declarations", None)
+        meta.update(symbol_name=name, chunk_type=kind)
+        chosen[rowid] = (score, meta, focus_lines(meta, text, start, end))
+        if len(chosen) == 2:
+            break
+    return chosen
+
+
+def too_broad(db, match):
+    return db.execute("SELECT rowid FROM chunks WHERE chunks MATCH ? LIMIT 1 OFFSET 2000",
+                      (match,)).fetchone() is not None
+
+
+def implementation_candidates(db, results, raw, terms, meaningful):
+    """Return promoted rows in priority order, independent of the requested depth."""
+    keywords = [t for t in terms if t not in QUESTION_WORDS]
+    if len(terms) < 3 or not 2 <= len(keywords) <= 12:
+        return {}
+    leader = max(results.values(), key=lambda v: v[:2], default=None)
+    name = leader[2]["symbol_name"].split(".")[-1] if leader else ""
+    covered = len({w for w in words(name) if not word_forms(w).isdisjoint(meaningful)})
+    best = leader[0][2] if leader else 0
+
+    # A strong class name may still point far from an action. Keep explicit
+    # declaration questions on the name path and only expand very broad searches.
+    action = (raw[0] not in {"which", "what", "where"} or "does" in raw
+              or any(t.endswith("ed") for t in keywords))
+    if (action and results and len(keywords) >= 4 and covered + 2 <= len(keywords)
+            and QUESTION_WORDS.isdisjoint(terms)):
+        match = "terms : (" + " OR ".join(f'"{t}"' for t in keywords) + ")"
+        if too_broad(db, match):
+            return nearby_implementations(db, results, keywords)
+
+    if len(keywords) > 10:
+        return {}
+    if len(keywords) >= 3 and best < min(16, 3 * len(keywords)):
+        implementation = implementation_match(db, keywords, allow_bodies=covered < 2)
+    elif best <= 12 and covered < len(keywords):
+        # One matching word plus path and file bonuses can score 12.
+        minimum = max(2, len(keywords) - 1, covered + 1)
+        implementation = implementation_match(db, keywords, minimum=minimum)
+    else:
+        return {}
+    if not implementation:
+        return {}
+    rowid, meta, score = implementation
+    return {rowid: (score, meta, (0, 0))}
+
+
+def implementation_match(db, terms, *, allow_bodies=True, minimum=2):
     """Bound both the number of rows ranked by FTS and the text examined here."""
     match = "terms : (" + " OR ".join(f'"{t}"' for t in terms) + ")"
-    if db.execute("SELECT rowid FROM chunks WHERE chunks MATCH ? LIMIT 1 OFFSET 2000",
-                  (match,)).fetchone():
+    if too_broad(db, match):
         return
     rows = db.execute("""
         SELECT rowid, metadata, rank, substr(terms, 1, 4096) FROM chunks
@@ -168,12 +321,21 @@ def implementation_match(db, terms):
             continue
         # Distinguish co-occurrence from many repetitions of just one word.
         tokens = set(text.split())
-        if sum(not word_forms(t).isdisjoint(tokens) for t in terms) < 2:
+        if sum(not word_forms(t).isdisjoint(tokens) for t in terms) < minimum:
             continue
-        # Trust only a window explicitly owned by one function. A declaration
-        # elsewhere in an overlapping line window may be unrelated to the text.
+        # Python chunks already have an owner. For JS/TS check the exact body
+        # spans because declarations in the same window may be unrelated.
         if meta["chunk_type"] in ("function", "method"):
             return rowid, meta, -rank
+        spans = meta.pop("bodies", None)
+        if spans and allow_bodies:
+            text = db.execute("SELECT substr(body, 1, 4096) FROM chunks WHERE rowid = ?",
+                              (rowid,)).fetchone()[0]
+            owner = body_owner(spans, text, terms, minimum=minimum)
+            if owner:
+                meta.pop("declarations", None)
+                meta["symbol_name"], meta["chunk_type"] = owner
+                return rowid, meta, -rank
         return None
 
 
@@ -326,33 +488,32 @@ class IndexStore:
                 lookup = [t for t in terms if t in meaningful] + [t for t, _ in compounds]
                 symbols = " OR ".join(f'"{term}"' for term in lookup[:32])
                 find(f"symbol : ({symbols})")
-        promoted = None
+        promoted = {}
         if not identifier and not embedded:
-            keywords = [t for t in terms if t not in QUESTION_WORDS]
-            best = max((v[0][2] for v in results.values()), default=0)
-            # A word in a name contributes about four points. Only reconsider
-            # weak matches on descriptive questions, never explicit lookups.
-            if 3 <= len(keywords) <= 10 and best < min(16, 3 * len(keywords)):
-                implementation = implementation_match(db, keywords)
-                if implementation:
-                    promoted, meta, score = implementation
-                    if promoted not in results:
-                        weight = candidate(meta, normalized, meaningful, explicit, spelling, compounds, literal)
-                        results[promoted] = (weight, score, meta)
+            promoted = implementation_candidates(db, results, raw, terms, meaningful)
+            for rowid, (score, meta, _) in promoted.items():
+                weight = candidate(meta, normalized, meaningful, explicit, spelling, compounds, literal)
+                results[rowid] = (weight, score, meta)
         # Keep the same leading results if a larger k needs more fallback rows.
-        primary = set(results) if promoted is not None else ()
+        primary = set(results) if promoted else ()
         # A multi-part identifier must at least occur as a phrase. A match on
         # one common word can point at unrelated files after a rename.
         if not (identifier and len(raw) > 1) and (
             len(results) < k or (not primary and all(v[0] == NO_DECLARATION for v in results.values()))
         ):
             find(expression)
-        ordered = sorted(results, key=lambda i: (i == promoted, i in primary, results[i][:2]), reverse=True)
+        ordered = list(promoted) + sorted((i for i in results if i not in promoted),
+                                          key=lambda i: (i in primary, results[i][:2]), reverse=True)
         matches = []
         for rowid in ordered[:k]:
             _, score, meta = results[rowid]
             if detailed:
                 body = db.execute("SELECT body FROM chunks WHERE rowid = ?", (rowid,)).fetchone()[0]
+                if rowid in promoted:
+                    left, right = promoted[rowid][2]
+                    if left or right:
+                        lines = body.split("\n")
+                        body = "\n".join(lines[left:len(lines) - right])
                 meta.update(text=body, score=score)
             matches.append(meta)
         return matches

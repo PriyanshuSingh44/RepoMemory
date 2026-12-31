@@ -65,9 +65,9 @@ class ProfiledIndexer(RepoIndexer):
             return [files[i * len(files) // self.sample] for i in range(self.sample)]
         return files
 
-    def _read_sources(self, keys, sources):
+    def _read_sources(self, keys, sources, *, refresh=False):
         # Measure consumer wait, not the sum of overlapping worker times.
-        iterator = super()._read_sources(keys, sources)
+        iterator = super()._read_sources(keys, sources, refresh=refresh)
         while True:
             start = time.perf_counter()
             item = next(iterator, None)
