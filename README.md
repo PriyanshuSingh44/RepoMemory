@@ -35,13 +35,13 @@ Use a dedicated Python 3.11+ virtual environment. The distribution is **repo-rec
 Install [repo-recall-mcp](https://pypi.org/project/repo-recall-mcp/) and print your client configuration. Replace the project path with your own.
 
 ```sh
-python -m pip install repo-recall-mcp==0.2.1
+python -m pip install repo-recall-mcp==0.3.0
 repo-recall-mcp --repo "/absolute/path/to/project" --print-config codex
 ```
 
-You can also download the wheel from [GitHub Releases](https://github.com/PriyanshuSingh44/RepoMemory/releases/tag/v0.2.1) and install it with `python -m pip install ./repo_recall_mcp-0.2.1-py3-none-any.whl`.
+You can also download the wheel from [GitHub Releases](https://github.com/PriyanshuSingh44/RepoMemory/releases/tag/v0.3.0) and install it with `python -m pip install ./repo_recall_mcp-0.3.0-py3-none-any.whl`.
 
-For a client that launches the server directly, use `uvx repo-recall-mcp@0.2.1 --repo "/absolute/path/to/project"`. Use a persistent installation for `--print-config`. The earlier `repomemory-mcp` command remains available as a compatibility alias.
+For a client that launches the server directly, use `uvx repo-recall-mcp@0.3.0 --repo "/absolute/path/to/project"`. Use a persistent installation for `--print-config`. The earlier `repomemory-mcp` command remains available as a compatibility alias.
 
 ## Install from a checkout
 
@@ -101,7 +101,7 @@ Keep the installation directory in place. The client starts the server itself. R
 
 The first search in each server process checks for changes. Refresh after edits during a session. Search accepts `k` from 1 to 20. Paths are relative to the configured project and lines are one-based and inclusive.
 
-**Development checkout after v0.2.1** adds TypeScript and JavaScript declaration lookup to keyword search. Try a class name or a qualified method like `AccountStore.updateBalance`. Run `uv sync --locked` after updating. Large projects can be indexed ahead of time with `repomemory-index --repo "/path/to/project"` using the same cache as the server.
+**Version 0.3.0** adds TypeScript and JavaScript declaration lookup to keyword search. Try a class name or a qualified method like `AccountStore.updateBalance`. Run `uv sync --locked` after updating. Large projects can be indexed ahead of time with `repomemory-index --repo "/path/to/project"` using the same cache as the server.
 
 ## Local commands
 

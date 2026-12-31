@@ -15,7 +15,7 @@ Start with [the quick setup](README.md#install-from-a-checkout) if you have the 
 
 There are two folders to keep straight. **RepoMemory's installation** contains the server and its dependencies. **The target project** is the codebase you choose with `--repo`. Install once and generate a separate configuration for each project. A project can be an ordinary folder without Git.
 
-Get the wheel or the **RepoMemory-v0.2.1.zip** bundle from [GitHub Releases](https://github.com/PriyanshuSingh44/RepoMemory/releases). The distribution name is **repo-recall-mcp**. The Python module is still `repomemory`. A different PyPI project owns the shorter distribution name. Use a separate virtual environment to avoid conflicting files and commands.
+Get the wheel or the **RepoMemory-v0.3.0.zip** bundle from [GitHub Releases](https://github.com/PriyanshuSingh44/RepoMemory/releases). The distribution name is **repo-recall-mcp**. The Python module is still `repomemory`. A different PyPI project owns the shorter distribution name. Use a separate virtual environment to avoid conflicting files and commands.
 
 A wheel is an installable Python package. If you receive the release ZIP, extract it and open a terminal there. Use Python 3.11 or newer. The first installation needs access to dependency packages. You do not need an account, a GPU or a local LLM for keyword search.
 
@@ -24,7 +24,7 @@ A wheel is an installable Python package. If you receive the release ZIP, extrac
 ```powershell
 py -3.11 -m venv "$HOME/repomemory-env"
 $bin = "$HOME/repomemory-env/Scripts"
-& "$bin/python.exe" -m pip install ./repo_recall_mcp-0.2.1-py3-none-any.whl
+& "$bin/python.exe" -m pip install ./repo_recall_mcp-0.3.0-py3-none-any.whl
 & "$bin/repo-recall-mcp.exe" --repo "C:/work/my app" --print-config codex
 ```
 
@@ -35,7 +35,7 @@ Use `python` in place of `py -3.11` when that is your Python 3.11+ command. Quot
 ```sh
 python3 -m venv "$HOME/repomemory-env"
 bin="$HOME/repomemory-env/bin"
-"$bin/python" -m pip install ./repo_recall_mcp-0.2.1-py3-none-any.whl
+"$bin/python" -m pip install ./repo_recall_mcp-0.3.0-py3-none-any.whl
 "$bin/repo-recall-mcp" --repo "$HOME/work/my app" --print-config codex
 ```
 
@@ -231,7 +231,7 @@ repomemory --repo . --mode compare --no-ollama "Where is save_note?"
 
 `--force` rebuilds entries for the selected backend. An ordinary refresh checks hashes. The index summary reports scanned files, changed files, skipped files, added code chunks, document sections and commits. Zero added chunks on an unchanged project is normal.
 
-**Large projects in the development checkout after 0.2.1.** The server and CLI automatically use up to three local parser processes when at least 512 code files need keyword indexing. One writer saves the results in order. The first refresh updates older JS and TS keyword records to include function ranges. To reduce CPU and memory use, run `repomemory-index --repo . --workers 1` or pass `--workers 1` when generating the MCP configuration. Values 2 through 4 set the process count for large builds. This option leaves the semantic backend and file-reading threads unchanged.
+**Large projects in 0.3.0.** The server and CLI automatically use up to three local parser processes when at least 512 code files need keyword indexing. One writer saves the results in order. The first refresh updates older JS and TS keyword records to include function ranges. To reduce CPU and memory use, run `repomemory-index --repo . --workers 1` or pass `--workers 1` when generating the MCP configuration. Values 2 through 4 set the process count for large builds. This option leaves the semantic backend and file-reading threads unchanged.
 
 Python callers default to serial parsing. To opt in, construct `RepoMemoryTools(path, workers=3)` inside a script guarded by `if __name__ == "__main__":`. Use the default in notebooks or interactive shells.
 
@@ -260,7 +260,7 @@ repomemory-index --repo . --backend semantic
 repo-recall-mcp --repo . --backend semantic --print-config codex
 ```
 
-For the shared wheel, the pip argument becomes `"./repo_recall_mcp-0.2.1-py3-none-any.whl[semantic]"`. With uv use `uv sync --locked --extra semantic` and include `--extra semantic` with each `uv run` command using that extra. The generated client command uses Python directly.
+For the shared wheel, the pip argument becomes `"./repo_recall_mcp-0.3.0-py3-none-any.whl[semantic]"`. With uv use `uv sync --locked --extra semantic` and include `--extra semantic` with each `uv run` command using that extra. The generated client command uses Python directly.
 
 Chroma and Sentence Transformers bring native dependencies, including PyTorch. Available wheels depend on the OS and Python version. Model loading first checks for cached MiniLM files and can download missing weights. Build the index once from a terminal before the first agent request. Windows initializes the numerical libraries before the stdio reader. The generated Codex configuration allows extra startup time for this mode.
 
@@ -321,9 +321,9 @@ This leaves source files, Markdown notes and semantic indexes in place. A new in
 | A note was saved but indexing failed | Inspect `DECISIONS.md` and rerun indexing. Do not append the same note again |
 | A client requires a URL | This release only provides a locally launched stdio server |
 
-### Upgrading to 0.2.1
+### Upgrading to 0.3.0
 
-**Development checkout after 0.2.1.** Run `uv sync --locked` or reinstall from the checkout to include both Tree-sitter dependencies. Restart the server. Its first refresh rebuilds the affected TypeScript and JavaScript keyword entries, even if the files were unchanged. Keep the existing cache. Regenerate the Codex entry to pick up the longer timeout.
+For a PyPI installation, run `python -m pip install --upgrade repo-recall-mcp==0.3.0` in the server environment. For a source installation, run `uv sync --locked` or reinstall from the checkout to include both Tree-sitter dependencies. Restart the server. Its first refresh rebuilds the affected TypeScript and JavaScript keyword entries, even if the files were unchanged. Keep the existing cache. Regenerate the Codex entry to pick up the longer timeout.
 
 The distribution is now `repo-recall-mcp`. Install it in a new virtual environment to avoid collisions with older installations. If you installed the 0.2.0 wheel, the original `repomemory-mcp` command remains available as an alias. Regenerate client configurations that reference an old interpreter. The Python package, repository cache and Markdown files keep their existing names.
 
@@ -354,7 +354,7 @@ The benchmark writes `results.csv` by default. The example above writes `local-r
 
 The workflow in `.github/workflows/release.yml` builds distributions, installs the wheel, runs the tests and verifies the MCP manifest before publishing a GitHub release. The ZIP includes the wheel, documentation, license, manifest and source. Only the wheel and source archive go to PyPI.
 
-For a local check run `uv lock --check`, `uv build` and `python -m unittest -v` from an installed checkout. For the next version update `pyproject.toml`, both versions in `server.json`, the wheel examples and `uv.lock`. Push the tested commit and a matching tag such as `v0.2.2`. A tag that disagrees with the package version stops the build.
+For a local check run `uv lock --check`, `uv build` and `python -m unittest -v` from an installed checkout. For the next version update `pyproject.toml`, both versions in `server.json`, the wheel examples and `uv.lock`. Push the tested commit and a matching tag such as `v0.3.1`. A tag that disagrees with the package version stops the build.
 
 #### Enable PyPI and MCP Registry publication
 

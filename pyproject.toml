@@ -1,6 +1,6 @@
 [project]
 name = "repo-recall-mcp"
-version = "0.2.1"
+version = "0.3.0"
 description = "Local MCP server for finding code locations, design decisions and Git history"
 readme = "README.md"
 license = "MIT"
